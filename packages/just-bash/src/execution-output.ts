@@ -1,5 +1,9 @@
 import { utf8ByteLength } from "./encoding.js";
 import type { ExecutionScope } from "./execution-scope.js";
+import {
+  getHostRoots,
+  sanitizeLeakedHostDetails,
+} from "./fs/sanitize-error.js";
 import { ControlFlowError } from "./interpreter/errors.js";
 import type { ExecResult } from "./types.js";
 
@@ -98,4 +102,28 @@ export class ExecutionOutputAccumulator {
   get stderr(): string {
     return this.stderrChunks.join("");
   }
+}
+
+/**
+ * Scrub a finished command's stderr. Output a nested shell already counted
+ * against the output limit can shrink here, so its count shrinks with it: a
+ * count larger than the text reads as forged accounting and ends the script.
+ */
+export function sanitizeResultStderr(
+  result: ExecResult,
+  fs: object,
+): ExecResult {
+  const stderr = sanitizeLeakedHostDetails(result.stderr, getHostRoots(fs));
+  if (stderr === result.stderr) return result;
+  const counted = result.internalOutputAccounting;
+  return {
+    ...result,
+    stderr,
+    ...(counted && {
+      internalOutputAccounting: {
+        stdout: counted.stdout,
+        stderr: Math.min(counted.stderr, utf8ByteLength(stderr)),
+      },
+    }),
+  };
 }

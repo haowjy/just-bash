@@ -7,17 +7,14 @@
 
 import { isBrowserExcludedCommand } from "../commands/browser-excluded.js";
 import { latin1FromBytes, unsafeBytesFromLatin1 } from "../encoding.js";
+import { sanitizeResultStderr } from "../execution-output.js";
 import {
   createCommandExecutionBudget,
   type ExecutionScope,
 } from "../execution-scope.js";
 import { getFileSystemIdentity, isFileSystemIdentity } from "../fs/identity.js";
 import { wrapAtomicSymlinkReplaceWriter } from "../fs/safe-write.js";
-import {
-  getHostRoots,
-  sanitizeErrorMessage,
-  sanitizeLeakedHostDetails,
-} from "../fs/sanitize-error.js";
+import { sanitizeErrorMessage } from "../fs/sanitize-error.js";
 import { awaitWithDefenseContext } from "../security/defense-context.js";
 import {
   DefenseInDepthBox,
@@ -1042,13 +1039,10 @@ export async function executeExternalCommand(
         );
       }
     }
-    const finalStderr =
-      !cmd.trusted && commandResult.stderr
-        ? sanitizeLeakedHostDetails(commandResult.stderr, getHostRoots(ctx.fs))
-        : commandResult.stderr;
     return {
-      ...commandResult,
-      stderr: finalStderr,
+      ...(cmd.trusted
+        ? commandResult
+        : sanitizeResultStderr(commandResult, ctx.fs)),
       internalStdinConsumed:
         commandResult.internalStdinConsumed ??
         (stdinAccessed ? stdin.length : 0),

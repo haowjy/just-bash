@@ -51,6 +51,26 @@ describe("sed files", () => {
       "sed -i 1q a.txt b.txt; cat a.txt b.txt",
       "one\nthree\nfour\n",
     ],
+    [
+      "prints the name of each input file with F",
+      "echo x | sed -n 'F;$=' a.txt - b.txt",
+      "a.txt\na.txt\n-\nb.txt\nb.txt\n5\n",
+    ],
+    [
+      "prints the name of the standard input with F",
+      "echo x | sed F",
+      "-\nx\n",
+    ],
+    [
+      "prints the name of a file edited with -i",
+      "sed -i 1F a.txt; cat a.txt",
+      "a.txt\none\ntwo\n",
+    ],
+    [
+      "ends the last line of a file that has no newline",
+      "printf 'no newline' >c.txt; sed '$s/$/!/' c.txt a.txt",
+      "no newline\none\ntwo!\n",
+    ],
   ])("%s", async (_name, command, stdout) => {
     const env = new Bash({ files, cwd: "/" });
     const result = await env.exec(command);

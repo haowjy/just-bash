@@ -15,6 +15,7 @@ import type {
   SedAddress,
   SedCommand,
   SedExecutionLimits,
+  SedInput,
   SedState,
   StepAddress,
   SubstituteCommand,
@@ -24,21 +25,27 @@ import type {
 export const DEFAULT_MAX_ITERATIONS = 10000;
 
 export function createInitialState(
-  content: string,
-  options: {
-    silent: boolean;
-    filename?: string;
-    coverage?: SedState["coverage"];
-  },
+  inputs: SedInput[],
+  options: { silent: boolean; coverage?: SedState["coverage"] },
 ): SedState {
-  const lines = content.split("\n");
-  if (lines[lines.length - 1] === "") lines.pop();
+  let lines: string[] = [];
+  let inputEndsWithNewline = true;
+  const nameChanges = new Map<number, string>();
+  for (const { name, text } of inputs) {
+    if (text === "") continue;
+    nameChanges.set(lines.length, name);
+    const fileLines = text.split("\n");
+    inputEndsWithNewline = fileLines[fileLines.length - 1] === "";
+    if (inputEndsWithNewline) fileLines.pop();
+    lines = lines.length === 0 ? fileLines : lines.concat(fileLines);
+  }
   return {
     lines,
-    inputEndsWithNewline: content.endsWith("\n"),
+    nameChanges,
+    inputEndsWithNewline,
     lineNumber: 0,
     totalLines: lines.length,
-    currentFilename: options.filename,
+    currentFilename: "-",
     silent: options.silent,
     patternSpace: "",
     holdSpace: "",
@@ -60,6 +67,8 @@ export function createInitialState(
 export function readNextLine(state: SedState): boolean {
   if (state.lineNumber >= state.totalLines) return false;
   flushAppendQueue(state);
+  state.currentFilename =
+    state.nameChanges.get(state.lineNumber) ?? state.currentFilename;
   state.patternSpace = state.lines[state.lineNumber];
   state.lineNumber++;
   state.patternHasNewline =
@@ -719,9 +728,7 @@ function executeCommand(
 
     case "printFilename":
       // F - print current filename
-      if (state.currentFilename) {
-        printLine(state, state.currentFilename, limits);
-      }
+      printLine(state, state.currentFilename, limits);
       break;
 
     case "version": {

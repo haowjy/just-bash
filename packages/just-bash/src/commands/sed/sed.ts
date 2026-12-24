@@ -23,7 +23,7 @@ import {
 } from "./executor.js";
 import { SedFiles, SedOutputText } from "./files.js";
 import { parseMultipleScripts } from "./parser.js";
-import type { SedCommand, SedExecutionLimits } from "./types.js";
+import type { SedCommand, SedExecutionLimits, SedInput } from "./types.js";
 
 const sedHelp = {
   name: "sed",
@@ -74,15 +74,14 @@ function maxOutputChars(limits?: Required<ExecutionLimits>): number {
   return limits ? Math.min(limits.maxStringLength, limits.maxOutputSize) : 0;
 }
 
-/** Run the script over `content`, printing to `output`. */
+/** Run the script over the lines of `inputs`, printing to `output`. */
 async function processContent(
-  content: string,
+  inputs: SedInput[],
   commands: SedCommand[],
   silent: boolean,
   output: SedOutputText,
   files: SedFiles,
   ctx: RuntimeCommandContext,
-  filename?: string,
 ): Promise<{ quit: boolean; exitCode?: number; errorMessage?: string }> {
   const { limits, coverage } = ctx;
   assertDefenseContext(ctx.requireDefenseContext, "sed", "processing entry");
@@ -110,7 +109,7 @@ async function processContent(
       }
     : undefined;
 
-  const state = createInitialState(content, { silent, filename, coverage });
+  const state = createInitialState(inputs, { silent, coverage });
 
   const maxRestarts = sedLimits?.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   let restarts = 0; // D restarts since a line was last read
@@ -337,13 +336,12 @@ export const sedCommand: RuntimeCommand = {
           sedFiles.rewind();
           const result = await withDefenseContext("in-place processing", () =>
             processContent(
-              content,
+              [{ name: file, text: content }],
               commands,
               effectiveSilent,
               output,
               sedFiles,
               ctx,
-              file,
             ),
           );
           if (result.errorMessage) {
@@ -370,29 +368,21 @@ export const sedCommand: RuntimeCommand = {
           if (result.quit) break;
         }
       } else {
-        const inputs: string[] = [];
-        let total = 0;
-        for (const file of files.length > 0 ? files : ["-"]) {
+        const inputs: SedInput[] = [];
+        for (const name of files.length > 0 ? files : ["-"]) {
           const text = await withDefenseContext("input file read", () =>
-            readInput(file),
+            readInput(name),
           );
-          if (!text) continue;
-          // The last line of a file without a final newline ends there
-          if (total > 0 && !inputs[inputs.length - 1].endsWith("\n")) {
-            inputs.push("\n");
-          }
-          inputs.push(text);
-          total += text.length;
+          if (text) inputs.push({ name, text });
         }
         const result = await withDefenseContext("final processing", () =>
           processContent(
-            inputs.join(""),
+            inputs,
             commands,
             effectiveSilent,
             stdout,
             sedFiles,
             ctx,
-            files.length === 1 ? files[0] : undefined,
           ),
         );
         if (result.errorMessage) stderr.write(`${result.errorMessage}\n`);

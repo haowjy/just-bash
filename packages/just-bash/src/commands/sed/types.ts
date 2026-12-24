@@ -301,12 +301,19 @@ export type SedOutput =
   | { text: string; open?: boolean; to?: string } // to: the file of w or W
   | { file: string; firstLine: boolean }; // r and R, read when printed
 
+/** An input file. Its name is what `F` prints. */
+export interface SedInput {
+  name: string;
+  text: string;
+}
+
 export interface SedState {
   lines: string[];
+  nameChanges: Map<number, string>; // Lines read before each file, to its name
   inputEndsWithNewline: boolean;
   lineNumber: number; // Lines read so far
   totalLines: number;
-  currentFilename?: string; // For F command
+  currentFilename: string; // For F command
   silent: boolean; // -n
 
   patternSpace: string;

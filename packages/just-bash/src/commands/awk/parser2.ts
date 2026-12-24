@@ -17,6 +17,7 @@ import type {
   AwkStmt,
   AwkVariable,
 } from "./ast.js";
+import { awkBuiltins } from "./builtins.js";
 import { AwkLexer, type Token, TokenType } from "./lexer.js";
 import { parsePrintfStatement, parsePrintStatement } from "./parser2-print.js";
 
@@ -32,6 +33,7 @@ export class AwkParser {
   pos = 0;
   private depth = 0;
   private operations = 0;
+  private readonly functionNames = new Set<string>();
   private readonly limits: Required<AwkParserLimits>;
 
   constructor(limits: AwkParserLimits = {}) {
@@ -55,9 +57,13 @@ export class AwkParser {
     this.pos = 0;
     this.depth = 0;
     this.operations = 0;
+    this.functionNames.clear();
     let delimiterDepth = 0;
-    for (const token of this.tokens) {
+    for (const [index, token] of this.tokens.entries()) {
       this.useOperation();
+      if (token.type === TokenType.FUNCTION) {
+        this.functionNames.add(String(this.tokens[index + 1]?.value));
+      }
       if (
         token.type === TokenType.LPAREN ||
         token.type === TokenType.LBRACKET ||
@@ -195,6 +201,21 @@ export class AwkParser {
     }
 
     return { functions, rules };
+  }
+
+  /**
+   * Whether a name before a parenthesis is a call. A variable with a blank after
+   * it, as in `s (x)`, is joined to what is in the parentheses.
+   */
+  private isCall(nameToken: Token): boolean {
+    const name = nameToken.value as string;
+    const paren = this.current();
+    return (
+      awkBuiltins.has(name) ||
+      this.functionNames.has(name) ||
+      (paren.line === nameToken.line &&
+        paren.column === nameToken.column + name.length)
+    );
   }
 
   private parseFunction(): AwkFunctionDef {
@@ -1183,10 +1204,11 @@ export class AwkParser {
 
     // Identifier (variable or function call)
     if (this.check(TokenType.IDENT)) {
-      const name = this.advance().value as string;
+      const nameToken = this.advance();
+      const name = nameToken.value as string;
 
       // Function call
-      if (this.check(TokenType.LPAREN)) {
+      if (this.check(TokenType.LPAREN) && this.isCall(nameToken)) {
         this.advance();
         const args: AwkExpr[] = [];
         // Skip newlines after opening paren (AWK allows multi-line function calls)

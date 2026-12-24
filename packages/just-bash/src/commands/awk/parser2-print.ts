@@ -29,7 +29,6 @@ export interface PrintParserContext {
   skipNewlines(): void;
   parseExpression(): AwkExpr;
   parseTernary(): AwkExpr;
-  parsePrimary(): AwkExpr;
   parseAddSub(): AwkExpr;
   setPos(pos: number): void;
   useOperation(count?: number): void;
@@ -111,17 +110,20 @@ export function parsePrintStatement(p: PrintParserContext): AwkStmt {
     }
   }
 
-  // Check for output redirection
-  let output: { redirect: ">" | ">>"; file: AwkExpr } | undefined;
-  if (p.check(TokenTypes.GT as TokenType)) {
-    p.advance();
-    output = { redirect: ">", file: p.parsePrimary() };
-  } else if (p.check(TokenTypes.APPEND as TokenType)) {
-    p.advance();
-    output = { redirect: ">>", file: p.parsePrimary() };
-  }
-
+  const output = parseRedirection(p);
   return { type: "print", args, output };
+}
+
+/** Parse `> file` or `>> file`, where the name can be several joined parts. */
+function parseRedirection(
+  p: PrintParserContext,
+): { redirect: ">" | ">>"; file: AwkExpr } | undefined {
+  if (!p.match(TokenTypes.GT as TokenType, TokenTypes.APPEND as TokenType)) {
+    return undefined;
+  }
+  const redirect =
+    p.advance().type === (TokenTypes.GT as TokenType) ? ">" : ">>";
+  return { redirect, file: parsePrintConcatenation(p) };
 }
 
 /**
@@ -423,15 +425,6 @@ export function parsePrintfStatement(p: PrintParserContext): AwkStmt {
     p.expect(TokenTypes.RPAREN as TokenType);
   }
 
-  // Check for output redirection
-  let output: { redirect: ">" | ">>"; file: AwkExpr } | undefined;
-  if (p.check(TokenTypes.GT as TokenType)) {
-    p.advance();
-    output = { redirect: ">", file: p.parsePrimary() };
-  } else if (p.check(TokenTypes.APPEND as TokenType)) {
-    p.advance();
-    output = { redirect: ">>", file: p.parsePrimary() };
-  }
-
+  const output = parseRedirection(p);
   return { type: "printf", format, args, output };
 }

@@ -127,9 +127,9 @@ describe("sed command", () => {
     const result = await env.exec("sed 's/a/b/' /test/nonexistent.txt");
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(
-      "sed: /test/nonexistent.txt: No such file or directory\n",
+      "sed: can't read /test/nonexistent.txt: No such file or directory\n",
     );
-    expect(result.exitCode).toBe(1);
+    expect(result.exitCode).toBe(2);
   });
 
   it("should handle empty replacement", async () => {

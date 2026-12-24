@@ -2,19 +2,14 @@ import { decodeBytesToUtf8 } from "../../encoding.js";
 import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import { writeFileReplacingSymlink } from "../../fs/safe-write.js";
 import { sanitizeErrorMessage } from "../../fs/sanitize-error.js";
-import {
-  ExecutionAbortedError,
-  ExecutionLimitError,
-} from "../../interpreter/errors.js";
+import { ExecutionLimitError } from "../../interpreter/errors.js";
 import type { ExecutionLimits } from "../../limits.js";
 import {
   assertDefenseContext,
   awaitWithDefenseContext,
 } from "../../security/defense-context.js";
-import { SecurityViolationError } from "../../security/defense-in-depth-box.js";
 import type {
   ExecResult,
-  FeatureCoverageWriter,
   RuntimeCommand,
   RuntimeCommandContext,
 } from "../../types.js";
@@ -26,6 +21,7 @@ import {
   executeCommands,
   readNextLine,
 } from "./executor.js";
+import { SedFiles, SedOutputText } from "./files.js";
 import { parseMultipleScripts } from "./parser.js";
 import type { SedCommand, SedExecutionLimits } from "./types.js";
 
@@ -73,47 +69,30 @@ Addresses:
   first~step                    every step-th line starting at first`,
 };
 
-/** Joins what sed prints, ending an open line only when more follows it. */
-class SedOutputText {
-  text = "";
-  private open = false;
-
-  write(text: string, open = false): void {
-    this.text += this.open ? `\n${text}` : text;
-    this.open = open;
-  }
+/** The most characters a run may print, or 0 for no limit. */
+function maxOutputChars(limits?: Required<ExecutionLimits>): number {
+  return limits ? Math.min(limits.maxStringLength, limits.maxOutputSize) : 0;
 }
 
-interface ProcessContentOptions {
-  /** What r and R read from /dev/stdin */
-  stdin?: RuntimeCommandContext["stdin"];
-  limits?: Required<ExecutionLimits>;
-  filename?: string;
-  fs?: RuntimeCommandContext["fs"];
-  cwd?: string;
-  coverage?: FeatureCoverageWriter;
-  requireDefenseContext?: boolean;
-}
-
+/** Run the script over `content`, printing to `output`. */
 async function processContent(
   content: string,
   commands: SedCommand[],
   silent: boolean,
-  options: ProcessContentOptions = {},
-): Promise<{ output: string; exitCode?: number; errorMessage?: string }> {
-  const { limits, filename, fs, cwd, stdin, coverage, requireDefenseContext } =
-    options;
-  assertDefenseContext(requireDefenseContext, "sed", "processing entry");
+  output: SedOutputText,
+  files: SedFiles,
+  ctx: RuntimeCommandContext,
+  filename?: string,
+): Promise<{ quit: boolean; exitCode?: number; errorMessage?: string }> {
+  const { limits, coverage } = ctx;
+  assertDefenseContext(ctx.requireDefenseContext, "sed", "processing entry");
   const withDefenseContext = <T>(
     phase: string,
     op: () => Promise<T>,
   ): Promise<T> =>
-    awaitWithDefenseContext(requireDefenseContext, "sed", phase, op);
+    awaitWithDefenseContext(ctx.requireDefenseContext, "sed", phase, op);
 
-  // Extract max output size from limits (respect both maxStringLength and maxOutputSize)
-  const maxOutputSize = limits
-    ? Math.min(limits.maxStringLength, limits.maxOutputSize)
-    : 0;
+  const maxOutputSize = maxOutputChars(limits);
   const checkOutputSize = (size: number): void => {
     if (maxOutputSize > 0 && size > maxOutputSize) {
       throw new ExecutionLimitError(
@@ -132,44 +111,6 @@ async function processContent(
     : undefined;
 
   const state = createInitialState(content, { silent, filename, coverage });
-  const output = new SedOutputText();
-
-  // For file I/O: r and R files by path, accumulated w and W writes
-  const filesRead = new Map<string, { content: string; pos: number }>();
-  const fileWrites = new Map<string, SedOutputText>();
-  let totalFileWriteChars = 0;
-
-  // What r or R prints: the whole file, or its next line
-  const readCommandFile = async (
-    name: string,
-    firstLine: boolean,
-  ): Promise<string> => {
-    if (!fs || !cwd) return "";
-    const filePath = fs.resolvePath(cwd, name);
-    let file = filesRead.get(filePath);
-    if (!file) {
-      let fileContent = "";
-      try {
-        fileContent =
-          filePath === "/dev/stdin" && stdin !== undefined
-            ? decodeBytesToUtf8(stdin)
-            : await withDefenseContext("read command file", () =>
-                fs.readFile(filePath),
-              );
-      } catch (e) {
-        rethrowFatalExecutionError(e);
-        // File not found - silently ignore (matches GNU sed behavior)
-      }
-      file = { content: fileContent, pos: 0 };
-      filesRead.set(filePath, file);
-    }
-    if (!firstLine) return file.content;
-    const newline = file.content.indexOf("\n", file.pos);
-    const end = newline === -1 ? file.content.length : newline + 1;
-    const text = file.content.slice(file.pos, end);
-    file.pos = end;
-    return text;
-  };
 
   const maxRestarts = sedLimits?.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   let restarts = 0; // D restarts since a line was last read
@@ -186,7 +127,7 @@ async function processContent(
 
     if (state.errorMessage) {
       return {
-        output: "",
+        quit: true,
         exitCode: state.exitCode || 1,
         errorMessage: state.errorMessage,
       };
@@ -204,53 +145,26 @@ async function processContent(
     endCycle(state, sedLimits);
 
     for (const item of state.output) {
-      const { text, open } =
-        "file" in item
-          ? {
-              text: await withDefenseContext("read command text", () =>
-                readCommandFile(item.file, item.firstLine),
-              ),
-            }
-          : item;
-      // An R whose file has run out prints nothing, not even a missing newline
-      if ("file" in item && item.firstLine && text === "") continue;
-      checkOutputSize(output.text.length + text.length);
-      output.write(text, open);
+      if ("file" in item) {
+        const text = await withDefenseContext("read command text", () =>
+          files.readText(item.file, item.firstLine),
+        );
+        // An R whose file has run out prints nothing, not even a missing newline
+        if (item.firstLine && text === "") continue;
+        checkOutputSize(output.text.length + text.length);
+        output.write(text);
+      } else if (item.to !== undefined) {
+        files.write(item.to, item.text, item.open);
+      } else {
+        checkOutputSize(output.text.length + item.text.length);
+        output.write(item.text, item.open);
+      }
     }
     state.output = [];
     if (!state.restartCycle) state.bufferedOutputChars = 0;
-
-    if (fs && cwd) {
-      for (const { filename, text, open } of state.pendingFileWrites) {
-        totalFileWriteChars += text.length + 1;
-        checkOutputSize(totalFileWriteChars);
-        const filePath = fs.resolvePath(cwd, filename);
-        let file = fileWrites.get(filePath);
-        if (!file) {
-          file = new SedOutputText();
-          fileWrites.set(filePath, file);
-        }
-        file.write(open ? text : `${text}\n`, open);
-      }
-    }
-    state.pendingFileWrites = [];
   }
 
-  // Flush all accumulated file writes at end
-  if (fs && cwd) {
-    for (const [filePath, file] of fileWrites) {
-      try {
-        await withDefenseContext("flush pending file writes", () =>
-          writeFileReplacingSymlink(fs, filePath, file.text),
-        );
-      } catch (e) {
-        rethrowFatalExecutionError(e);
-        // Write error - silently ignore for now
-      }
-    }
-  }
-
-  return { output: output.text, exitCode: state.exitCode };
+  return { quit: state.quit, exitCode: state.exitCode };
 }
 
 export const sedCommand: RuntimeCommand = {
@@ -383,37 +297,54 @@ export const sedCommand: RuntimeCommand = {
     // Enable silent mode from -n flag or #n comment
     const effectiveSilent = !!(silent || silentMode);
 
-    // Handle in-place editing - check this first because -i requires files
-    if (inPlace) {
-      // -i requires at least one file argument
-      if (files.length === 0) {
-        return {
-          stdout: "",
-          stderr: "sed: -i requires at least one file argument\n",
-          exitCode: 1,
-        };
+    if (inPlace && files.length === 0) {
+      return {
+        stdout: "",
+        stderr: "sed: -i requires at least one file argument\n",
+        exitCode: 1,
+      };
+    }
+
+    const sedFiles = new SedFiles(ctx, maxOutputChars(ctx.limits), commands);
+    const { stdout, stderr } = sedFiles;
+    let exitCode = 0;
+    let stdinConsumed = false;
+    const readInput = (file: string): Promise<string | undefined> => {
+      if (file === "-") {
+        const text = stdinConsumed ? "" : decodeBytesToUtf8(ctx.stdin);
+        stdinConsumed = true;
+        return Promise.resolve(text);
       }
-      for (const file of files) {
-        // Skip "-" for in-place editing (can't edit stdin in-place)
-        if (file === "-") {
-          continue;
-        }
-        const filePath = ctx.fs.resolvePath(ctx.cwd, file);
-        try {
-          const fileContent = await withDefenseContext(
-            "in-place input read",
-            () => ctx.fs.readFile(filePath),
+      const path = ctx.fs.resolvePath(ctx.cwd, file);
+      return ctx.fs.readFile(path).catch((e: unknown) => {
+        rethrowFatalExecutionError(e);
+        stderr.write(`sed: can't read ${file}: No such file or directory\n`);
+        exitCode = 2;
+        return undefined;
+      });
+    };
+
+    try {
+      if (inPlace) {
+        for (const file of files) {
+          // Skip "-" for in-place editing (can't edit stdin in-place)
+          if (file === "-") continue;
+          const content = await withDefenseContext("in-place input read", () =>
+            readInput(file),
           );
+          if (content === undefined) continue;
+          const output = new SedOutputText();
+          sedFiles.rewind();
           const result = await withDefenseContext("in-place processing", () =>
-            processContent(fileContent, commands, effectiveSilent, {
-              limits: ctx.limits,
-              filename: file,
-              stdin: ctx.stdin,
-              fs: ctx.fs,
-              cwd: ctx.cwd,
-              coverage: ctx.coverage,
-              requireDefenseContext: ctx.requireDefenseContext,
-            }),
+            processContent(
+              content,
+              commands,
+              effectiveSilent,
+              output,
+              sedFiles,
+              ctx,
+              file,
+            ),
           );
           if (result.errorMessage) {
             return {
@@ -422,163 +353,63 @@ export const sedCommand: RuntimeCommand = {
               exitCode: result.exitCode ?? 1,
             };
           }
-          await withDefenseContext("in-place output write", () =>
-            writeFileReplacingSymlink(ctx.fs, filePath, result.output),
-          );
-        } catch (e) {
-          if (
-            e instanceof SecurityViolationError ||
-            e instanceof ExecutionAbortedError
-          ) {
-            throw e;
+          try {
+            await withDefenseContext("in-place output write", () =>
+              writeFileReplacingSymlink(
+                ctx.fs,
+                ctx.fs.resolvePath(ctx.cwd, file),
+                output.text,
+              ),
+            );
+          } catch (e) {
+            rethrowFatalExecutionError(e);
+            stderr.write(`sed: couldn't write ${file}\n`);
+            exitCode = 4;
+            break;
           }
-          if (e instanceof ExecutionLimitError) {
-            const message = sanitizeErrorMessage(e.message);
-            return {
-              stdout: "",
-              stderr: `sed: ${message}\n`,
-              exitCode: ExecutionLimitError.EXIT_CODE,
-            };
-          }
-          return {
-            stdout: "",
-            stderr: `sed: ${file}: No such file or directory\n`,
-            exitCode: 1,
-          };
-        }
-      }
-      return { stdout: "", stderr: "", exitCode: 0 };
-    }
-
-    let content = "";
-
-    // Read from files or stdin. sed runs regex over text — decode bytes to
-    // UTF-8 so multibyte sequences match as single chars rather than several
-    // latin1 bytes.
-    if (files.length === 0) {
-      content = decodeBytesToUtf8(ctx.stdin);
-      try {
-        const result = await withDefenseContext("stdin processing", () =>
-          processContent(content, commands, effectiveSilent, {
-            limits: ctx.limits,
-            fs: ctx.fs,
-            cwd: ctx.cwd,
-            coverage: ctx.coverage,
-            requireDefenseContext: ctx.requireDefenseContext,
-          }),
-        );
-        // sed emits text; the pipeline handles encoding.
-        return {
-          stdout: result.output,
-          stderr: result.errorMessage ? `${result.errorMessage}\n` : "",
-          exitCode: result.exitCode ?? 0,
-        };
-      } catch (e) {
-        if (
-          e instanceof SecurityViolationError ||
-          e instanceof ExecutionAbortedError
-        ) {
-          throw e;
-        }
-        if (e instanceof ExecutionLimitError) {
-          const message = sanitizeErrorMessage(e.message);
-          return {
-            stdout: "",
-            stderr: `sed: ${message}\n`,
-            exitCode: ExecutionLimitError.EXIT_CODE,
-          };
-        }
-        throw e;
-      }
-    }
-
-    // Read all files and process
-    // Support "-" as stdin marker
-    let stdinConsumed = false;
-    for (const file of files) {
-      let fileContent: string;
-      if (file === "-") {
-        // "-" means read from stdin (can only be consumed once)
-        if (stdinConsumed) {
-          fileContent = "";
-        } else {
-          fileContent = decodeBytesToUtf8(ctx.stdin);
-          stdinConsumed = true;
+          if (result.quit) break;
         }
       } else {
-        const filePath = ctx.fs.resolvePath(ctx.cwd, file);
-        try {
-          fileContent = await withDefenseContext("input file read", () =>
-            ctx.fs.readFile(filePath),
+        const inputs: string[] = [];
+        let total = 0;
+        for (const file of files.length > 0 ? files : ["-"]) {
+          const text = await withDefenseContext("input file read", () =>
+            readInput(file),
           );
-        } catch (e) {
-          if (
-            e instanceof SecurityViolationError ||
-            e instanceof ExecutionAbortedError
-          ) {
-            throw e;
+          if (!text) continue;
+          // The last line of a file without a final newline ends there
+          if (total > 0 && !inputs[inputs.length - 1].endsWith("\n")) {
+            inputs.push("\n");
           }
-          if (e instanceof ExecutionLimitError) {
-            const message = sanitizeErrorMessage(e.message);
-            return {
-              stdout: "",
-              stderr: `sed: ${message}\n`,
-              exitCode: ExecutionLimitError.EXIT_CODE,
-            };
-          }
-          return {
-            stdout: "",
-            stderr: `sed: ${file}: No such file or directory\n`,
-            exitCode: 1,
-          };
+          inputs.push(text);
+          total += text.length;
         }
+        const result = await withDefenseContext("final processing", () =>
+          processContent(
+            inputs.join(""),
+            commands,
+            effectiveSilent,
+            stdout,
+            sedFiles,
+            ctx,
+            files.length === 1 ? files[0] : undefined,
+          ),
+        );
+        if (result.errorMessage) stderr.write(`${result.errorMessage}\n`);
+        exitCode = result.exitCode ?? exitCode;
       }
-      // When concatenating files, ensure previous content ends with newline
-      // (unless this is the first file, previous content is empty, or new content is empty)
-      if (
-        content.length > 0 &&
-        fileContent.length > 0 &&
-        !content.endsWith("\n")
-      ) {
-        content += "\n";
-      }
-      content += fileContent;
-    }
-
-    try {
-      const result = await withDefenseContext("final processing", () =>
-        processContent(content, commands, effectiveSilent, {
-          limits: ctx.limits,
-          filename: files.length === 1 ? files[0] : undefined,
-          stdin: ctx.stdin,
-          fs: ctx.fs,
-          cwd: ctx.cwd,
-          coverage: ctx.coverage,
-          requireDefenseContext: ctx.requireDefenseContext,
-        }),
-      );
-      return {
-        stdout: result.output,
-        stderr: result.errorMessage ? `${result.errorMessage}\n` : "",
-        exitCode: result.exitCode ?? 0,
-      };
+      await withDefenseContext("flush written files", () => sedFiles.flush());
     } catch (e) {
-      if (
-        e instanceof SecurityViolationError ||
-        e instanceof ExecutionAbortedError
-      ) {
-        throw e;
-      }
-      if (e instanceof ExecutionLimitError) {
-        const message = sanitizeErrorMessage(e.message);
-        return {
-          stdout: "",
-          stderr: `sed: ${message}\n`,
-          exitCode: ExecutionLimitError.EXIT_CODE,
-        };
-      }
-      throw e;
+      // leaf-catch: only an exceeded limit is reported here
+      if (!(e instanceof ExecutionLimitError)) throw e;
+      return {
+        stdout: "",
+        stderr: `sed: ${sanitizeErrorMessage(e.message)}\n`,
+        exitCode: ExecutionLimitError.EXIT_CODE,
+      };
     }
+    // sed emits text; the pipeline handles encoding.
+    return { stdout: stdout.text, stderr: stderr.text, exitCode };
   },
 };
 

@@ -15,14 +15,14 @@ describe("sed errors", () => {
       const env = createEnv();
       const result = await env.exec("sed 's/a/b/' /nonexistent.txt");
       expect(result.stderr).toContain("No such file or directory");
-      expect(result.exitCode).toBe(1);
+      expect(result.exitCode).toBe(2);
     });
 
     it("should error on multiple non-existent files", async () => {
       const env = createEnv();
       const result = await env.exec("sed 's/a/b/' /no1.txt /no2.txt");
       expect(result.stderr).toContain("No such file or directory");
-      expect(result.exitCode).toBe(1);
+      expect(result.exitCode).toBe(2);
     });
 
     it("should error on non-existent script file with -f", async () => {

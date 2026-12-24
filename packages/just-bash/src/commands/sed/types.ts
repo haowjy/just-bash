@@ -298,7 +298,7 @@ export type SedCommand =
  * added only when more output follows it.
  */
 export type SedOutput =
-  | { text: string; open?: boolean }
+  | { text: string; open?: boolean; to?: string } // to: the file of w or W
   | { file: string; firstLine: boolean }; // r and R, read when printed
 
 export interface SedState {
@@ -319,7 +319,6 @@ export interface SedState {
   output: SedOutput[]; // In command order, taken by the caller after each cycle
   appendQueue: SedOutput[]; // a, r, R: printed when the cycle ends or n/N reads
   bufferedOutputChars: number; // Size of output and appendQueue
-  pendingFileWrites: Array<{ filename: string; text: string; open: boolean }>;
 
   deleted: boolean; // End the cycle without printing the pattern space
   restartCycle: boolean; // For D command: restart cycle without reading new line

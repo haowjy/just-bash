@@ -47,7 +47,6 @@ export function createInitialState(
     output: [],
     appendQueue: [],
     bufferedOutputChars: 0,
-    pendingFileWrites: [],
     deleted: false,
     restartCycle: false,
     quit: false,
@@ -499,12 +498,17 @@ function printPatternSpace(state: SedState, limits?: SedExecutionLimits): void {
   printLine(state, state.patternSpace, limits, !state.patternHasNewline);
 }
 
-function writePatternSpace(state: SedState, filename: string): void {
-  state.pendingFileWrites.push({
-    filename,
-    text: state.patternSpace,
-    open: !state.patternHasNewline,
-  });
+function writeLine(
+  state: SedState,
+  to: string,
+  line: string,
+  open: boolean,
+): void {
+  state.output.push({ text: open ? line : `${line}\n`, open, to });
+}
+
+function writePatternSpace(state: SedState, to: string): void {
+  writeLine(state, to, state.patternSpace, !state.patternHasNewline);
 }
 
 /** What P and W write: the pattern space up to its first newline. */
@@ -780,17 +784,16 @@ function executeCommand(
       break;
 
     case "writeFile":
-      // w - queue file write (deferred execution)
+      // w - write the pattern space to a file
       writePatternSpace(state, cmd.filename);
       break;
 
-    case "writeFirstLine":
-      // W - queue first line file write (deferred execution)
-      state.pendingFileWrites.push({
-        filename: cmd.filename,
-        ...firstLineOf(state),
-      });
+    case "writeFirstLine": {
+      // W - write the first line of the pattern space to a file
+      const { text, open } = firstLineOf(state);
+      writeLine(state, cmd.filename, text, open);
       break;
+    }
 
     case "execute":
       // SECURITY: sed 'e' command (execute shell command) is intentionally

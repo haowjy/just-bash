@@ -363,17 +363,18 @@ function isInRange(
 }
 
 /**
- * Custom global replacement function that handles zero-length matches correctly.
- * POSIX sed behavior:
- * 1. After a zero-length match: replace, then advance by 1 char, output that char
- * 2. After a non-zero-length match: if next position would be a zero-length match, skip it
+ * Replace the `first`th match, and with `all` every later one too. Undefined
+ * when there is no such match. An empty match right after another match does
+ * not count (POSIX).
  */
-function globalReplace(
+function substitute(
   input: string,
   regex: import("../../regex/index.js").UserRegex,
+  first: number,
+  all: boolean,
   replaceFn: (match: string, groups: string[], maxBytes: number) => string,
   maxLen: number,
-): string {
+): string | undefined {
   const result = createStringBuilder();
   let totalLen = 0;
   const appendChecked = (chunk: string): void => {
@@ -386,70 +387,37 @@ function globalReplace(
     totalLen += chunk.length;
     result.append(chunk);
   };
-  let pos = 0;
-  let skipZeroLengthAtNextPos = false;
 
-  while (pos <= input.length) {
-    // Reset lastIndex to current position
-    regex.lastIndex = pos;
-
+  let copied = 0; // Input that is in the result
+  let searchFrom = 0;
+  let lastEnd = -1;
+  let count = 0;
+  while (searchFrom <= input.length) {
+    regex.lastIndex = searchFrom;
     const match = regex.exec(input);
+    if (!match) break;
 
-    // No match found at or after current position
-    if (!match) {
-      // Output remaining characters
-      appendChecked(input.slice(pos));
-      break;
-    }
-
-    // Match found, but not at current position
-    if (match.index !== pos) {
-      // Output characters up to the match
-      appendChecked(input.slice(pos, match.index));
-      pos = match.index;
-      skipZeroLengthAtNextPos = false;
-      // Process the match we already found instead of searching again at the
-      // same position. This matters for sparse matches and allocating engines.
-    }
-
-    // Match found at current position
-    const matchedText = match[0];
-    const groups = match.slice(1);
-
-    // After a non-zero match, skip zero-length matches at the boundary
-    if (skipZeroLengthAtNextPos && matchedText.length === 0) {
-      // Skip this zero-length match, output the character, advance
-      if (pos < input.length) {
-        appendChecked(input[pos]);
-        pos++;
-      } else {
-        break;
-      }
-      skipZeroLengthAtNextPos = false;
-      continue;
-    }
-
-    // Apply replacement within remaining length budget
-    const remaining = maxLen > 0 ? Math.max(0, maxLen - totalLen) : -1;
-    appendChecked(replaceFn(matchedText, groups, remaining));
-    skipZeroLengthAtNextPos = false;
-
-    if (matchedText.length === 0) {
-      // Zero-length match: advance by 1 char, output that char
-      if (pos < input.length) {
-        appendChecked(input[pos]);
-        pos++;
-      } else {
-        break; // At end of string
-      }
+    const end = match.index + match[0].length;
+    if (match[0] === "") {
+      // Move on by a whole character, which can be two UTF-16 units
+      searchFrom = end + ((input.codePointAt(end) ?? 0) > 0xffff ? 2 : 1);
+      if (end === lastEnd) continue;
     } else {
-      // Non-zero-length match: advance by match length
-      // Set flag to skip zero-length match at next position
-      pos += matchedText.length;
-      skipZeroLengthAtNextPos = true;
+      searchFrom = end;
     }
+    lastEnd = end;
+    count++;
+    if (count < first) continue;
+
+    appendChecked(input.slice(copied, match.index));
+    const remaining = maxLen > 0 ? Math.max(0, maxLen - totalLen) : -1;
+    appendChecked(replaceFn(match[0], match.slice(1), remaining));
+    copied = end;
+    if (!all) break;
   }
 
+  if (count < first) return undefined;
+  appendChecked(input.slice(copied));
   return result.finish();
 }
 
@@ -531,6 +499,14 @@ function printPatternSpace(state: SedState, limits?: SedExecutionLimits): void {
   printLine(state, state.patternSpace, limits, !state.patternHasNewline);
 }
 
+function writePatternSpace(state: SedState, filename: string): void {
+  state.pendingFileWrites.push({
+    filename,
+    text: state.patternSpace,
+    open: !state.patternHasNewline,
+  });
+}
+
 /** What P and W write: the pattern space up to its first newline. */
 function firstLineOf(state: SedState): { text: string; open: boolean } {
   const { patternSpace, patternHasNewline } = state;
@@ -571,9 +547,9 @@ function executeCommand(
   switch (cmd.type) {
     case "substitute": {
       const subCmd = cmd as SubstituteCommand;
-      let flags = "";
-      if (subCmd.global) flags += "g";
+      let flags = "g"; // To search from a position
       if (subCmd.ignoreCase) flags += "i";
+      if (subCmd.multiline) flags += "m";
 
       // Handle empty pattern (reuse last pattern)
       let rawPattern = subCmd.pattern;
@@ -587,89 +563,30 @@ function executeCommand(
       try {
         const regex = compileSedRegex(rawPattern, subCmd.extendedRegex, flags);
 
-        // Check if pattern matches FIRST - for t/T command tracking
-        // t should branch if substitution matched, even if replacement is same as original
-        const hasMatch = regex.test(state.patternSpace);
-        // Reset lastIndex after test() for global regex
-        regex.lastIndex = 0;
-
-        if (hasMatch) {
-          // Mark substitution as successful BEFORE replacement (for t/T commands)
-          state.substitutionMade = true;
-
-          const maxLen = limits?.maxStringLength ?? 0;
-          const replaceLimit = maxLen > 0 ? maxLen : -1;
-
-          // Handle Nth occurrence
-          if (
-            subCmd.nthOccurrence &&
-            subCmd.nthOccurrence > 0 &&
-            !subCmd.global
-          ) {
-            let count = 0;
-            const nth = subCmd.nthOccurrence;
-            const nthRegex = compileSedRegex(
-              rawPattern,
-              subCmd.extendedRegex,
-              `g${subCmd.ignoreCase ? "i" : ""}`,
-            );
-            state.patternSpace = nthRegex.replace(
-              state.patternSpace,
-              (match, ...args) => {
-                count++;
-                if (count === nth) {
-                  const groups = args.slice(0, -2) as string[];
-                  return processReplacement(
-                    subCmd.replacement,
-                    match,
-                    groups,
-                    replaceLimit,
-                    maxLen,
-                  );
-                }
-                return match;
-              },
-            );
-          } else if (subCmd.global) {
-            // Use custom global replace for POSIX-compliant zero-length match handling
-            // The match check used the same flags and lastIndex was reset.
-            // Reuse its matcher instead of allocating another one per line.
-            state.patternSpace = globalReplace(
-              state.patternSpace,
-              regex,
-              (match, groups, remaining) =>
-                processReplacement(
-                  subCmd.replacement,
-                  match,
-                  groups,
-                  remaining,
-                  maxLen,
-                ),
+        const maxLen = limits?.maxStringLength ?? 0;
+        const replaced = substitute(
+          state.patternSpace,
+          regex,
+          subCmd.nthOccurrence ?? 1,
+          subCmd.global,
+          (match, groups, remaining) =>
+            processReplacement(
+              subCmd.replacement,
+              match,
+              groups,
+              remaining,
               maxLen,
-            );
-          } else {
-            state.patternSpace = regex.replace(
-              state.patternSpace,
-              (match, ...args) => {
-                // Extract captured groups (all args before the last two which are offset and string)
-                const groups = args.slice(0, -2) as string[];
-                return processReplacement(
-                  subCmd.replacement,
-                  match,
-                  groups,
-                  replaceLimit,
-                  maxLen,
-                );
-              },
-            );
-          }
+            ),
+          maxLen,
+        );
+        if (replaced === undefined) break;
 
-          checkSpaceSize(state.patternSpace, maxLen, "pattern space");
-
-          if (subCmd.printOnMatch) {
-            // p flag - immediately print pattern space after substitution
-            printPatternSpace(state, limits);
-          }
+        // For t and T: also when the replacement is the same text
+        state.substitutionMade = true;
+        state.patternSpace = replaced;
+        if (subCmd.printOnMatch) printPatternSpace(state, limits);
+        if (subCmd.writeFile !== undefined) {
+          writePatternSpace(state, subCmd.writeFile);
         }
       } catch (error) {
         rethrowFatalExecutionError(error);
@@ -864,11 +781,7 @@ function executeCommand(
 
     case "writeFile":
       // w - queue file write (deferred execution)
-      state.pendingFileWrites.push({
-        filename: cmd.filename,
-        text: state.patternSpace,
-        open: !state.patternHasNewline,
-      });
+      writePatternSpace(state, cmd.filename);
       break;
 
     case "writeFirstLine":
@@ -1118,6 +1031,7 @@ export function executeCommands(
           state.branchRequest = "";
           break;
         }
+        state.substitutionMade = false; // Reset flag, as t does
       }
       i++;
       continue;

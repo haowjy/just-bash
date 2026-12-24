@@ -288,11 +288,18 @@ class SedParser {
     this.advance();
 
     const flags = token.flags || "";
-    let nthOccurrence: number | undefined;
-    const numMatch = flags.match(/(\d+)/);
-    if (numMatch) {
-      nthOccurrence = parseInt(numMatch[1], 10);
-    }
+    const numbers = flags.match(/\d+/g) ?? [];
+    const flagError = /g.*g/.test(flags)
+      ? "multiple `g' options to `s' command"
+      : /p.*p/.test(flags)
+        ? "multiple `p' options to `s' command"
+        : numbers.length > 1
+          ? "multiple number options to `s' command"
+          : Number(numbers[0] ?? 1) === 0
+            ? "number option to `s' command may not be zero"
+            : undefined;
+    if (flagError) return { command: null, error: flagError };
+    const nthOccurrence = numbers.length ? Number(numbers[0]) : undefined;
 
     const pattern = decodeRegexEscapes(token.pattern ?? "");
     const replacement = parseReplacement(token.replacement ?? "");
@@ -316,6 +323,8 @@ class SedParser {
         global: flags.includes("g"),
         ignoreCase: flags.includes("i") || flags.includes("I"),
         printOnMatch: flags.includes("p"),
+        multiline: /m/i.test(flags),
+        writeFile: token.filename,
         nthOccurrence,
         extendedRegex: this.extendedRegex,
       },

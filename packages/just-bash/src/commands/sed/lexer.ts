@@ -666,19 +666,28 @@ export class SedLexer {
 
     // Read flags
     let flags = "";
-    while (this.pos < this.input.length) {
-      const ch = this.peek();
-      if (
-        ch === "g" ||
-        ch === "i" ||
-        ch === "p" ||
-        ch === "I" ||
-        this.isDigit(ch)
-      ) {
-        flags += this.advance();
-      } else {
-        break;
+    while (this.isDigit(this.peek()) || "gpiImM".includes(this.peek() || " ")) {
+      flags += this.advance();
+    }
+    let filename: string | undefined;
+    if (this.peek() === "w") {
+      this.advance();
+      filename = "";
+      while (this.pos < this.input.length && this.peek() !== "\n") {
+        filename += this.advance();
       }
+      filename = filename.trim();
+    }
+    while (this.peek() === " " || this.peek() === "\t") {
+      this.advance();
+    }
+    if (!["", "\n", "\r", ";", "}", "#"].includes(this.peek())) {
+      return {
+        type: SedTokenType.ERROR,
+        value: "unknown option to `s'",
+        line: startLine,
+        column: startColumn,
+      };
     }
 
     return {
@@ -687,6 +696,7 @@ export class SedLexer {
       pattern,
       replacement,
       flags,
+      filename,
       line: startLine,
       column: startColumn,
     };

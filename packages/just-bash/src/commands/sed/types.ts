@@ -75,7 +75,9 @@ export interface SubstituteCommand {
   global: boolean;
   ignoreCase: boolean;
   printOnMatch: boolean;
-  nthOccurrence?: number; // Replace only Nth occurrence (1-based)
+  nthOccurrence?: number; // Replace from the Nth occurrence (1-based), only it without g
+  multiline: boolean; // M: ^ and $ also match around newlines
+  writeFile?: string; // w: also write the result to a file
   extendedRegex?: boolean; // Use extended regex
 }
 

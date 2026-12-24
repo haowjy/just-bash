@@ -45,7 +45,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
     "busybox-sed.tests:sed special char as s/// delimiter, in replacement 2",
     "special delimiter with backreference",
   ],
-  ["busybox-sed.tests:sed 's///w FILE'", "w flag with file path syntax"],
 
   // ============================================================
   // PythonSed unit tests

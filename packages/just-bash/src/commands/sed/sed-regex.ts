@@ -3,7 +3,23 @@
  */
 
 import { ExecutionLimitError } from "../../interpreter/errors.js";
-import { DEFAULT_MAX_REGEX_PATTERN_LENGTH } from "../../regex/index.js";
+import {
+  createUserRegex,
+  DEFAULT_MAX_REGEX_PATTERN_LENGTH,
+  type UserRegex,
+} from "../../regex/index.js";
+
+/** Compile a sed regex, basic or extended. Throws if it is not valid. */
+export function compileSedRegex(
+  pattern: string,
+  extended = false,
+  flags = "",
+): UserRegex {
+  return createUserRegex(
+    normalizeForJs(extended ? pattern : breToEre(pattern)),
+    flags,
+  );
+}
 
 /** POSIX character class to JavaScript regex mapping (Map prevents prototype pollution) */
 const POSIX_CLASSES = new Map<string, string>([
@@ -51,8 +67,17 @@ export function breToEre(pattern: string): string {
   // Monotonic caches for next `:]]` and `:]` indices (-2 = unknown, -1 = none left)
   let nextCloseStandalone = -2;
   let nextClosePosix = -2;
+  // Where ^ is an anchor and * a plain character: at the start of the pattern,
+  // after \( and after \|. A * is also plain right after such a ^.
+  let nextIsStart = true;
+  let nextIsAfterAnchor = false;
 
   while (i < pattern.length) {
+    const isStart = nextIsStart;
+    const isAfterAnchor = nextIsAfterAnchor;
+    nextIsStart = false;
+    nextIsAfterAnchor = false;
+
     // Handle bracket expressions - copy contents mostly verbatim
     if (pattern[i] === "[" && !inBracket) {
       // Check for standalone POSIX character classes like [[:space:]]
@@ -172,32 +197,18 @@ export function breToEre(pattern: string): string {
         // BRE escaped chars that become special in ERE
         if (next === "+" || next === "?" || next === "|") {
           result += next; // Remove backslash to make it special
+          nextIsStart = next === "|";
           i += 2;
           continue;
         }
         if (next === "(" || next === ")") {
           result += next; // Remove backslash for grouping
+          nextIsStart = next === "(";
           i += 2;
           continue;
         }
         if (next === "{" || next === "}") {
           result += next; // Remove backslash for quantifiers
-          i += 2;
-          continue;
-        }
-        // Convert escape sequences to actual characters (GNU extension)
-        if (next === "t") {
-          result += "\t";
-          i += 2;
-          continue;
-        }
-        if (next === "n") {
-          result += "\n";
-          i += 2;
-          continue;
-        }
-        if (next === "r") {
-          result += "\r";
           i += 2;
           continue;
         }
@@ -221,31 +232,32 @@ export function breToEre(pattern: string): string {
       continue;
     }
 
-    // Handle ^ anchor: In BRE, ^ is only an anchor at the start of the pattern
-    // or immediately after \( (which becomes ( in ERE). When ^ appears
-    // elsewhere, it should be treated as a literal character.
+    if (pattern[i] === "*" && (isStart || isAfterAnchor)) {
+      result += "\\*";
+      i++;
+      continue;
+    }
+
+    // Handle ^ anchor: anywhere but at a start it is a literal character
     if (pattern[i] === "^") {
-      // Check if we're at the start of result OR after an opening group paren
-      const isAnchor = result === "" || result.endsWith("(");
-      if (!isAnchor) {
-        result += "\\^"; // Escape to make it literal in ERE
-        i++;
-        continue;
-      }
+      result += isStart ? "^" : "\\^";
+      nextIsAfterAnchor = isStart;
+      i++;
+      continue;
     }
 
     // Handle $ anchor: In BRE, $ is only an anchor at the end of the pattern
-    // or immediately before \) (which becomes ) in ERE). When $ appears
-    // elsewhere, it should be treated as a literal character.
+    // or immediately before \) or \| (which become ) and | in ERE). When $
+    // appears elsewhere, it should be treated as a literal character.
     if (pattern[i] === "$") {
       // Check if we're at the end of pattern OR before a closing group
       const isEnd = i === pattern.length - 1;
-      // Check if next char is \) in original BRE pattern
-      const beforeGroupClose =
+      // Check if next is \) or \| in original BRE pattern
+      const beforeBranchEnd =
         i + 2 < pattern.length &&
         pattern[i + 1] === "\\" &&
-        pattern[i + 2] === ")";
-      if (!isEnd && !beforeGroupClose) {
+        (pattern[i + 2] === ")" || pattern[i + 2] === "|");
+      if (!isEnd && !beforeBranchEnd) {
         result += "\\$"; // Escape to make it literal in ERE
         i++;
         continue;

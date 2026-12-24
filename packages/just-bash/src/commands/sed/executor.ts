@@ -2,15 +2,16 @@
 
 import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import { ExecutionLimitError } from "../../interpreter/errors.js";
-import { createUserRegex } from "../../regex/index.js";
 import { createStringBuilder } from "../../utils/string-builder.js";
-import { breToEre, escapeForList, normalizeForJs } from "./sed-regex.js";
+import { CaseConverter } from "./escapes.js";
+import { compileSedRegex, escapeForList } from "./sed-regex.js";
 import type {
   AddressRange,
   BranchCommand,
   BranchOnNoSubstCommand,
   BranchOnSubstCommand,
   GroupCommand,
+  ReplacementPart,
   SedAddress,
   SedCommand,
   SedExecutionLimits,
@@ -125,10 +126,7 @@ function matchesAddress(
         // Track this pattern for future empty regex reuse
         state.lastPattern = rawPattern;
       }
-      // Convert BRE to ERE for JavaScript regex compatibility
-      // Then normalize for JavaScript (e.g., {,n} → {0,n})
-      const pattern = normalizeForJs(breToEre(rawPattern));
-      const regex = createUserRegex(pattern);
+      const regex = compileSedRegex(rawPattern);
       return regex.test(line);
     } catch (error) {
       rethrowFatalExecutionError(error);
@@ -373,7 +371,6 @@ function isInRange(
 function globalReplace(
   input: string,
   regex: import("../../regex/index.js").UserRegex,
-  _replacement: string,
   replaceFn: (match: string, groups: string[], maxBytes: number) => string,
   maxLen: number,
 ): string {
@@ -457,80 +454,36 @@ function globalReplace(
 }
 
 function processReplacement(
-  replacement: string,
+  replacement: ReplacementPart[],
   match: string,
   groups: string[],
   maxLen = -1,
   limitLabelLen?: number,
 ): string {
   const result = createStringBuilder();
+  const converter = new CaseConverter();
   let totalLen = 0;
-  const appendPart = (part: string): void => {
-    if (maxLen >= 0 && part.length > maxLen - totalLen) {
+  for (const part of replacement) {
+    if ("caseChange" in part) {
+      converter.change(part.caseChange);
+      continue;
+    }
+    const source =
+      "text" in part
+        ? part.text
+        : part.group === 0
+          ? match
+          : (groups[part.group - 1] ?? "");
+    const text = converter.convert(source);
+    if (maxLen >= 0 && text.length > maxLen - totalLen) {
       throw new ExecutionLimitError(
         `sed: pattern space size limit exceeded (${limitLabelLen ?? maxLen} bytes)`,
         "string_length",
       );
     }
-    totalLen += part.length;
-    result.append(part);
-  };
-  let i = 0;
-
-  while (i < replacement.length) {
-    if (replacement[i] === "\\") {
-      if (i + 1 < replacement.length) {
-        const next = replacement[i + 1];
-        if (next === "&") {
-          appendPart("&");
-          i += 2;
-          continue;
-        }
-        if (next === "n") {
-          appendPart("\n");
-          i += 2;
-          continue;
-        }
-        if (next === "t") {
-          appendPart("\t");
-          i += 2;
-          continue;
-        }
-        if (next === "r") {
-          appendPart("\r");
-          i += 2;
-          continue;
-        }
-        // Back-references \0 through \9
-        // \0 is the entire match (same as &)
-        const digit = parseInt(next, 10);
-        if (digit === 0) {
-          appendPart(match);
-          i += 2;
-          continue;
-        }
-        if (digit >= 1 && digit <= 9) {
-          appendPart(groups[digit - 1] || "");
-          i += 2;
-          continue;
-        }
-        // Other escaped characters
-        appendPart(next);
-        i += 2;
-        continue;
-      }
-    }
-
-    if (replacement[i] === "&") {
-      appendPart(match);
-      i++;
-      continue;
-    }
-
-    appendPart(replacement[i]);
-    i++;
+    totalLen += text.length;
+    result.append(text);
   }
-
   return result.finish();
 }
 
@@ -631,16 +584,8 @@ function executeCommand(
         state.lastPattern = rawPattern;
       }
 
-      // Convert BRE to ERE if not using extended regex mode
-      // BRE: +, ?, |, (, ) are literal; \+, \?, \|, \(, \) are special
-      // ERE (JavaScript): +, ?, |, (, ) are special
-      // Then normalize for JavaScript (e.g., {,n} → {0,n})
-      const pattern = normalizeForJs(
-        subCmd.extendedRegex ? rawPattern : breToEre(rawPattern),
-      );
-
       try {
-        const regex = createUserRegex(pattern, flags);
+        const regex = compileSedRegex(rawPattern, subCmd.extendedRegex, flags);
 
         // Check if pattern matches FIRST - for t/T command tracking
         // t should branch if substitution matched, even if replacement is same as original
@@ -663,8 +608,9 @@ function executeCommand(
           ) {
             let count = 0;
             const nth = subCmd.nthOccurrence;
-            const nthRegex = createUserRegex(
-              pattern,
+            const nthRegex = compileSedRegex(
+              rawPattern,
+              subCmd.extendedRegex,
               `g${subCmd.ignoreCase ? "i" : ""}`,
             );
             state.patternSpace = nthRegex.replace(
@@ -691,7 +637,6 @@ function executeCommand(
             state.patternSpace = globalReplace(
               state.patternSpace,
               regex,
-              subCmd.replacement,
               (match, groups, remaining) =>
                 processReplacement(
                   subCmd.replacement,
@@ -769,15 +714,17 @@ function executeCommand(
 
     case "append":
       recordBufferedOutput(state, cmd.text, limits);
-      state.appendQueue.push({ text: `${cmd.text}\n` });
+      state.appendQueue.push({ text: cmd.text });
       break;
 
     case "insert":
-      printLine(state, cmd.text, limits);
+      recordBufferedOutput(state, cmd.text, limits);
+      state.output.push({ text: cmd.text });
       break;
 
     case "change":
-      printLine(state, cmd.text, limits);
+      recordBufferedOutput(state, cmd.text, limits);
+      state.output.push({ text: cmd.text });
       state.deleted = true;
       break;
 

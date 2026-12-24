@@ -26,6 +26,12 @@ export interface AddressRange {
   negated?: boolean; // ! modifier - negate the address match
 }
 
+/** A piece of the replacement in `s`: plain text, \1 or & (group 0), or \U etc. */
+export type ReplacementPart =
+  | { text: string }
+  | { group: number }
+  | { caseChange: "U" | "L" | "E" | "u" | "l" };
+
 export type SedCommandType =
   | "substitute"
   | "print"
@@ -65,7 +71,7 @@ export interface SubstituteCommand {
   type: "substitute";
   address?: AddressRange;
   pattern: string;
-  replacement: string;
+  replacement: ReplacementPart[];
   global: boolean;
   ignoreCase: boolean;
   printOnMatch: boolean;

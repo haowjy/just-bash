@@ -7,6 +7,7 @@
  */
 
 import { ExecutionLimitError } from "../../interpreter/errors.js";
+import { readCharEscape } from "./escapes.js";
 
 export enum SedTokenType {
   // Addresses
@@ -129,18 +130,21 @@ export class SedLexer {
 
   /**
    * Read an escaped string until the delimiter is reached.
-   * Handles escape sequences: \n -> newline, \t -> tab, \X -> X
+   * Handles character escapes such as \n and \t, and \X -> X
    * Returns null if newline is encountered before delimiter.
    */
   private readEscapedString(delimiter: string): string | null {
     let result = "";
     while (this.pos < this.input.length && this.peek() !== delimiter) {
       if (this.peek() === "\\") {
-        this.advance();
-        const escaped = this.advance();
-        if (escaped === "n") result += "\n";
-        else if (escaped === "t") result += "\t";
-        else result += escaped;
+        const decoded =
+          this.peek(1) === delimiter ? undefined : this.advanceCharEscape();
+        if (decoded === undefined) {
+          this.advance();
+          result += this.advance();
+        } else {
+          result += decoded;
+        }
       } else if (this.peek() === "\n") {
         return null; // Unterminated - newline before delimiter
       } else {
@@ -148,6 +152,14 @@ export class SedLexer {
       }
     }
     return result;
+  }
+
+  /** Read a character escape such as \t or \x41, if there is one here. */
+  private advanceCharEscape(): string | undefined {
+    const decoded = readCharEscape(this.input, this.pos);
+    if (!decoded) return undefined;
+    while (this.pos < decoded.end) this.advance();
+    return decoded.text;
   }
 
   private skipWhitespace(): void {
@@ -622,8 +634,7 @@ export class SedLexer {
               replacement += "\n";
               this.advance();
             } else {
-              // \\\\ = literal backslash
-              replacement += "\\";
+              replacement += "\\\\";
             }
           } else if (next === "\n") {
             // \<newline> in replacement: include the newline as literal
@@ -643,10 +654,15 @@ export class SedLexer {
       }
     }
 
-    // Closing delimiter is optional for last part
-    if (this.peek() === delimiter) {
-      this.advance();
+    if (this.peek() !== delimiter) {
+      return {
+        type: SedTokenType.ERROR,
+        value: "unterminated `s' command",
+        line: startLine,
+        column: startColumn,
+      };
     }
+    this.advance(); // skip closing delimiter
 
     // Read flags
     let flags = "";
@@ -753,79 +769,48 @@ export class SedLexer {
     // a, i, c commands can be followed by:
     // 1. a\ followed by newline then text (traditional)
     // 2. a text (GNU extension one-liner, text after space)
-    // 3. a\text (backslash followed by text on same line)
+    // 3. a\text (one-liner that keeps blanks at the start of the text)
 
     // Skip blanks after the command
     while (this.peek() === " " || this.peek() === "\t") {
       this.advance();
     }
-
-    // a\ syntax: consume backslash if followed by newline or blank. Blanks
-    // after it are part of the text (GNU). Otherwise it's an escape sequence
-    if (
-      this.peek() === "\\" &&
-      this.pos + 1 < this.input.length &&
-      (this.input[this.pos + 1] === "\n" ||
-        this.input[this.pos + 1] === " " ||
-        this.input[this.pos + 1] === "\t")
-    ) {
+    if (this.pos >= this.input.length) {
+      return {
+        type: SedTokenType.ERROR,
+        value: "expected \\ after `a', `c' or `i'",
+        line: startLine,
+        column: startColumn,
+      };
+    }
+    let hasLine = false;
+    if (this.peek() === "\\") {
       this.advance();
-      // Backslash followed by newline: text is on next line(s)
       if (this.peek() === "\n") {
         this.advance();
+        hasLine = true;
+      } else if (this.peek() === "\\" && this.peek(1) === "\n") {
+        this.advance(); // a\\ is an empty line, and does not continue
       }
     }
 
-    // Read text, handling multi-line continuation and escape sequences
+    // What the command prints. `$a\` has no text and prints nothing, not even
+    // an empty line
     let text = "";
-    while (this.pos < this.input.length) {
-      const ch = this.peek();
-
-      if (ch === "\n") {
-        // Check if previous char was backslash for continuation
-        if (text.endsWith("\\")) {
-          // Continuation: remove backslash and add newline
-          text = `${text.slice(0, -1)}\n`;
-          this.advance();
+    if (hasLine || this.pos < this.input.length) {
+      while (this.pos < this.input.length && this.peek() !== "\n") {
+        const decoded = this.advanceCharEscape();
+        if (decoded !== undefined) {
+          text += decoded;
           continue;
         }
-        // End of text
-        break;
+        // Another escaped character, or an escaped newline, is itself
+        if (this.peek() === "\\") this.advance();
+        text += this.advance();
       }
-
-      // Handle escape sequences in text commands (\n, \t, \r, escaped blanks)
-      if (ch === "\\" && this.pos + 1 < this.input.length) {
-        const next = this.input[this.pos + 1];
-        if (next === "n") {
-          text += "\n";
-          this.advance();
-          this.advance();
-          continue;
-        }
-        if (next === "t") {
-          text += "\t";
-          this.advance();
-          this.advance();
-          continue;
-        }
-        if (next === "r") {
-          text += "\r";
-          this.advance();
-          this.advance();
-          continue;
-        }
-        if (next === " " || next === "\t") {
-          text += next;
-          this.advance();
-          this.advance();
-          continue;
-        }
-      }
-
-      text += this.advance();
+      text += "\n";
     }
 
-    // Don't trim text - escape sequences like \t at the start are intentional
     return {
       type: SedTokenType.TEXT_CMD,
       value: cmd,

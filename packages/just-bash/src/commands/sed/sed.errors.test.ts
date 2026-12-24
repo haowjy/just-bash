@@ -93,12 +93,14 @@ describe("sed errors", () => {
       expect(result.exitCode).toBe(1);
     });
 
-    it("should handle unknown POSIX class as literal", async () => {
+    it("should error on unknown POSIX class", async () => {
       const env = createEnv();
-      // Unknown POSIX class may be treated as literal
       const result = await env.exec("sed '/[[:invalid:]]/d' /test/file.txt");
-      // Implementation treats [[:invalid:]] as literal or partial match
-      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        "sed: unsupported or invalid regular expression: [[:invalid:]]\n",
+      );
+      expect(result.exitCode).toBe(1);
     });
   });
 
@@ -153,16 +155,43 @@ describe("sed errors", () => {
       const env = createEnv();
       // Referencing group 9 when there are no groups
       const result = await env.exec("sed 's/foo/\\9/' /test/file.txt");
-      // Should either error or produce warning
-      expect(result.exitCode).toBe(0); // sed is lenient with backrefs
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        "sed: invalid reference \\9 on `s' command's RHS\n",
+      );
+      expect(result.exitCode).toBe(1);
     });
 
-    it("should handle unmatched parenthesis in BRE", async () => {
+    it("should error on a reference to literal parentheses in BRE", async () => {
       const env = createEnv();
-      // In BRE, unescaped parens are literal
+      // In BRE, unescaped parens are literal and make no group
       const result = await env.exec("sed 's/(foo)/[\\1]/' /test/file.txt");
-      // Should work - parens are literal in BRE
-      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        "sed: invalid reference \\1 on `s' command's RHS\n",
+      );
+      expect(result.exitCode).toBe(1);
+    });
+
+    it("should report a back-reference in a regex instead of ignoring it", async () => {
+      const env = createEnv();
+      const result = await env.exec("sed 's/\\(o\\)\\1/x/' /test/file.txt");
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(
+        "sed: unsupported or invalid regular expression: \\(o\\)\\1\n",
+      );
+      expect(result.exitCode).toBe(1);
+    });
+
+    it.each([
+      ["s/a/b", "sed: invalid command: unterminated `s' command\n"],
+      ["1a", "sed: invalid command: expected \\ after `a', `c' or `i'\n"],
+    ])("should reject the unfinished script %s", async (script, stderr) => {
+      const env = createEnv();
+      const result = await env.exec(`sed '${script}' /test/file.txt`);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(stderr);
+      expect(result.exitCode).toBe(1);
     });
   });
 

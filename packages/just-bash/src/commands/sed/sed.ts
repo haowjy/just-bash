@@ -345,13 +345,7 @@ export const sedCommand: RuntimeCommand = {
         const scriptContent = await withDefenseContext("script file read", () =>
           ctx.fs.readFile(scriptPath),
         );
-        // Split by newlines and add each line as a separate script
-        for (const line of scriptContent.split("\n")) {
-          const trimmed = line.trim();
-          if (trimmed && !trimmed.startsWith("#")) {
-            scripts.push(trimmed);
-          }
-        }
+        scripts.push(scriptContent.replace(/\n$/, ""));
       } catch (e) {
         rethrowFatalExecutionError(e);
         return {

@@ -231,6 +231,26 @@ export function getHostRoots(fs: object | null | undefined): readonly string[] {
   }
 }
 
+/** Replace the given host filesystem roots, and any path below them. */
+export function redactHostRoots(
+  message: string,
+  hostRoots: readonly string[],
+): string {
+  const present = new Set<string>();
+  for (const raw of hostRoots) {
+    const root = normalizeHostRoot(raw);
+    if (root.length < 2) continue;
+    if (message.includes(root)) present.add(root);
+    const posixRoot = root.replace(/\\/g, "/");
+    if (message.includes(posixRoot)) present.add(posixRoot);
+  }
+  let redacted = message;
+  for (const root of [...present].sort((a, b) => b.length - a.length)) {
+    redacted = redactHostRoot(redacted, root);
+  }
+  return redacted;
+}
+
 /**
  * Dispatch-boundary sanitizer for command stderr.
  *
@@ -243,7 +263,7 @@ export function getHostRoots(fs: object | null | undefined): readonly string[] {
  */
 export function sanitizeLeakedHostDetails(
   message: string,
-  hostRoots?: readonly string[],
+  hostRoots: readonly string[] = [],
 ): string {
   if (!message) {
     return message;
@@ -251,28 +271,6 @@ export function sanitizeLeakedHostDetails(
 
   const hasStackFrame = hasStackFrameLine(message);
   const hasFixedLeak = UNAMBIGUOUS_HOST_LEAK_RE.test(message);
-  let matchedRoots: string[] | undefined;
-  if (hostRoots && hostRoots.length > 0) {
-    for (const raw of hostRoots) {
-      const trimmed = normalizeHostRoot(raw);
-      if (trimmed.length < 2 || trimmed === "/") continue;
-      if (message.includes(trimmed)) {
-        if (!matchedRoots) matchedRoots = [];
-        matchedRoots.push(trimmed);
-      }
-      if (trimmed.includes("\\")) {
-        const posixVariant = trimmed.replace(/\\/g, "/");
-        if (posixVariant !== trimmed && message.includes(posixVariant)) {
-          if (!matchedRoots) matchedRoots = [];
-          matchedRoots.push(posixVariant);
-        }
-      }
-    }
-  }
-
-  if (!hasStackFrame && !hasFixedLeak && !matchedRoots) {
-    return message;
-  }
 
   let sanitized = hasStackFrame ? stripStackFrameLines(message) : message;
   if (hasFixedLeak) {
@@ -282,12 +280,7 @@ export function sanitizeLeakedHostDetails(
     );
   }
 
-  if (matchedRoots) {
-    matchedRoots.sort((a, b) => b.length - a.length);
-    for (const root of matchedRoots) {
-      sanitized = redactHostRoot(sanitized, root);
-    }
-  }
+  sanitized = redactHostRoots(sanitized, hostRoots);
 
   if (hasFixedLeak) {
     sanitized = sanitized.replace(

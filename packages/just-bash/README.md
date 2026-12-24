@@ -147,6 +147,7 @@ const env = new Bash({
   env: { MY_VAR: "value" }, // Initial environment
   cwd: "/app", // Starting directory (default: /home/user)
   executionLimits: { maxCallDepth: 50 }, // See "Execution Protection"
+  rawStderr: true, // Keep paths in stderr; only when every path is virtual
   python: true, // Enable python3/python commands
   javascript: true, // Enable js-exec command
   // Or with bootstrap: javascript: { bootstrap: "globalThis.X = 1;" }

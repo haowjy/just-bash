@@ -2,6 +2,7 @@ import { utf8ByteLength } from "./encoding.js";
 import type { ExecutionScope } from "./execution-scope.js";
 import {
   getHostRoots,
+  redactHostRoots,
   sanitizeLeakedHostDetails,
 } from "./fs/sanitize-error.js";
 import { ControlFlowError } from "./interpreter/errors.js";
@@ -111,9 +112,12 @@ export class ExecutionOutputAccumulator {
  */
 export function sanitizeResultStderr(
   result: ExecResult,
-  fs: object,
+  ctx: { fs: object; rawStderr?: boolean },
 ): ExecResult {
-  const stderr = sanitizeLeakedHostDetails(result.stderr, getHostRoots(fs));
+  const hostRoots = getHostRoots(ctx.fs);
+  const stderr = ctx.rawStderr
+    ? redactHostRoots(result.stderr, hostRoots)
+    : sanitizeLeakedHostDetails(result.stderr, hostRoots);
   if (stderr === result.stderr) return result;
   const counted = result.internalOutputAccounting;
   return {

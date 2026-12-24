@@ -620,7 +620,7 @@ function createLazyCommand(def: LazyCommandDef): RuntimeCommand {
       // Dispatch-boundary stderr scrubbing for unambiguous host leaks (JS stack
       // frames, node:internal/, file://, macOS/Windows host roots) with zero
       // allocations on normal virtual bash stderr.
-      return sanitizeResultStderr(result, ctx.fs);
+      return sanitizeResultStderr(result, ctx);
     },
   };
 }

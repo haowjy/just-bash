@@ -316,7 +316,7 @@ When `python: true`, CPython 3.13 Emscripten provides full Python execution via 
 
 **Risk**: LOW (mitigated)
 
-Error sanitization is now systematic: `sanitizeError()` in FS layers (OverlayFs, ReadWriteFs) strips `.path` from `ErrnoException` objects, and `sanitizeErrorMessage()` strips OS paths, Node.js internal module paths (`node:internal/...`), and stack traces from raw error messages at all major choke points (builtin-dispatch catch-all, `Bash.exec()` error handlers including SecurityViolationError and ExecutionLimitError, CLI error outputs, Python FS bridge). Remaining risk is limited to custom commands that catch and re-format errors without using the sanitization function.
+Error sanitization is now systematic: `sanitizeError()` in FS layers (OverlayFs, ReadWriteFs) strips `.path` from `ErrnoException` objects, and `sanitizeErrorMessage()` strips OS paths, Node.js internal module paths (`node:internal/...`), and stack traces from raw error messages at all major choke points (builtin-dispatch catch-all, `Bash.exec()` error handlers including SecurityViolationError and ExecutionLimitError, CLI error outputs, Python FS bridge). The opt-in `rawStderr` option turns off pattern scrubbing of finished commands' stderr for hosts whose filesystem is entirely virtual; registered host roots and thrown error messages stay scrubbed. Remaining risk is limited to custom commands that catch and re-format errors without using the sanitization function.
 
 ### 4.9 Heredoc Expansion Interaction
 

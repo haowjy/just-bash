@@ -262,6 +262,18 @@ export interface BashOptions {
    */
   defenseInDepth?: DefenseInDepthConfig | boolean;
   /**
+   * Keep a command's stderr as it was written. Off by default: paths that look
+   * like the host's (`/workspace/x`, `/home/<anyone but user>/x`, `C:\\x`,
+   * `file://`) are replaced with `<path>`, and indented lines that start with
+   * "at" are dropped as stack frames.
+   *
+   * Turn it on only when every path a script can reach is virtual, as with
+   * `InMemoryFs` or a filesystem of your own that never puts host details in
+   * its errors. The roots of `OverlayFs` and `ReadWriteFs` stay hidden, and so
+   * do paths in errors that a command throws or that the filesystem raised.
+   */
+  rawStderr?: boolean;
+  /**
    * Feature coverage writer for fuzzing instrumentation.
    * When provided, interpreter emits coverage hits for analysis.
    */
@@ -339,6 +351,7 @@ export class Bash {
   private logger?: BashLogger;
   private defenseInDepthConfig?: DefenseInDepthConfig | boolean;
   private coverageWriter?: FeatureCoverageWriter;
+  private rawStderr: boolean;
   private jsBootstrapCode?: string;
   private invokeToolFn?: (
     path: string,
@@ -417,6 +430,8 @@ export class Bash {
     // Preserve the historical enabled default. Older supported Nodes use the
     // strongest scoped controls they expose and report loader-hook capability.
     this.defenseInDepthConfig = options.defenseInDepth ?? true;
+
+    this.rawStderr = options.rawStderr ?? false;
 
     // Store coverage writer if provided (for fuzzing instrumentation)
     this.coverageWriter = options.coverage;
@@ -918,6 +933,7 @@ export class Bash {
             trace: this.traceFn,
             coverage: this.coverageWriter,
             requireDefenseContext: defenseBox?.isEnabled() === true,
+            rawStderr: this.rawStderr,
             jsBootstrapCode: this.jsBootstrapCode,
             invokeTool: this.invokeToolFn,
           };

@@ -505,6 +505,8 @@ export interface InterpreterContext {
    * sandbox async context. Used to fail closed on context-loss bugs.
    */
   requireDefenseContext?: boolean;
+  /** Keep command stderr as written; see `BashOptions.rawStderr`. */
+  rawStderr?: boolean;
   /**
    * Bootstrap JavaScript code for js-exec.
    * Threaded through the context chain instead of shell env.

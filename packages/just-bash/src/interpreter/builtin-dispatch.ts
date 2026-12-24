@@ -959,6 +959,7 @@ export async function executeExternalCommand(
     coverage: ctx.coverage,
     signal: ctx.state.signal,
     requireDefenseContext: ctx.requireDefenseContext,
+    rawStderr: ctx.rawStderr,
     jsBootstrapCode: ctx.jsBootstrapCode,
     invokeTool: ctx.invokeTool,
   };
@@ -1042,7 +1043,7 @@ export async function executeExternalCommand(
     return {
       ...(cmd.trusted
         ? commandResult
-        : sanitizeResultStderr(commandResult, ctx.fs)),
+        : sanitizeResultStderr(commandResult, ctx)),
       internalStdinConsumed:
         commandResult.internalStdinConsumed ??
         (stdinAccessed ? stdin.length : 0),

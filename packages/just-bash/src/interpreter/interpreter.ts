@@ -147,6 +147,8 @@ export interface InterpreterOptions {
    * When true, fail closed if execution occurs outside defense async context.
    */
   requireDefenseContext?: boolean;
+  /** Keep command stderr as written; see `BashOptions.rawStderr`. */
+  rawStderr?: boolean;
   /** Bootstrap JavaScript code for js-exec */
   jsBootstrapCode?: string;
   /** Tool invoker hook for js-exec's `tools` proxy */
@@ -176,6 +178,7 @@ export class Interpreter {
       trace: options.trace,
       coverage: options.coverage,
       requireDefenseContext: options.requireDefenseContext ?? false,
+      rawStderr: options.rawStderr,
       jsBootstrapCode: options.jsBootstrapCode,
       invokeTool: options.invokeTool,
     };

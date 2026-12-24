@@ -13,7 +13,7 @@ import type {
   RuntimeCommand,
   RuntimeCommandContext,
 } from "../../types.js";
-import { hasHelpFlag, showHelp, unknownOption } from "../help.js";
+import { hasHelpFlag, showHelp } from "../help.js";
 import {
   createInitialState,
   DEFAULT_MAX_ITERATIONS,
@@ -22,6 +22,7 @@ import {
   readNextLine,
 } from "./executor.js";
 import { SedFiles, SedOutputText } from "./files.js";
+import { parseSedOptions } from "./options.js";
 import { parseMultipleScripts } from "./parser.js";
 import type { SedCommand, SedExecutionLimits, SedInput } from "./types.js";
 
@@ -34,6 +35,7 @@ const sedHelp = {
     "-e script              add the script to commands to be executed",
     "-f script-file         read script from file",
     "-i, --in-place         edit files in place",
+    "-s, --separate         treat each file on its own",
     "-E, -r, --regexp-extended  use extended regular expressions",
     "    --help             display this help and exit",
   ],
@@ -183,87 +185,28 @@ export const sedCommand: RuntimeCommand = {
       return showHelp(sedHelp);
     }
 
+    const parsed = parseSedOptions(args);
+    if ("error" in parsed) return parsed.error;
+    const { silent, extendedRegex, separate, inPlace, files } = parsed.options;
+
     const scripts: string[] = [];
-    const scriptFiles: string[] = [];
-    let silent = false;
-    let inPlace = false;
-    let extendedRegex = false;
-    const files: string[] = [];
-
-    // Parse arguments
-    for (let i = 0; i < args.length; i++) {
-      const arg = args[i];
-      if (arg === "-n" || arg === "--quiet" || arg === "--silent") {
-        silent = true;
-      } else if (arg === "-i" || arg === "--in-place") {
-        inPlace = true;
-      } else if (arg.startsWith("-i")) {
-        inPlace = true;
-      } else if (arg === "-E" || arg === "-r" || arg === "--regexp-extended") {
-        extendedRegex = true;
-      } else if (arg === "-e") {
-        if (i + 1 < args.length) {
-          scripts.push(args[++i]);
-        }
-      } else if (arg === "-f") {
-        if (i + 1 < args.length) {
-          scriptFiles.push(args[++i]);
-        }
-      } else if (arg.startsWith("--")) {
-        return unknownOption("sed", arg);
-      } else if (arg === "-") {
-        // "-" is stdin marker, treat as a file
-        files.push(arg);
-      } else if (arg.startsWith("-") && arg.length > 1) {
-        for (const c of arg.slice(1)) {
-          if (
-            c !== "n" &&
-            c !== "e" &&
-            c !== "f" &&
-            c !== "i" &&
-            c !== "E" &&
-            c !== "r"
-          ) {
-            return unknownOption("sed", `-${c}`);
-          }
-        }
-        if (arg.includes("n")) silent = true;
-        if (arg.includes("i")) inPlace = true;
-        if (arg.includes("E") || arg.includes("r")) extendedRegex = true;
-        if (arg.includes("e") && !arg.includes("n") && !arg.includes("i")) {
-          if (i + 1 < args.length) {
-            scripts.push(args[++i]);
-          }
-        }
-        if (arg.includes("f") && !arg.includes("e")) {
-          if (i + 1 < args.length) {
-            scriptFiles.push(args[++i]);
-          }
-        }
-      } else if (
-        !arg.startsWith("-") &&
-        scripts.length === 0 &&
-        scriptFiles.length === 0
-      ) {
-        scripts.push(arg);
-      } else if (!arg.startsWith("-")) {
-        files.push(arg);
+    for (const script of parsed.options.scripts) {
+      if ("text" in script) {
+        scripts.push(script.text);
+        continue;
       }
-    }
-
-    // Read scripts from -f files
-    for (const scriptFile of scriptFiles) {
-      const scriptPath = ctx.fs.resolvePath(ctx.cwd, scriptFile);
+      const { file } = script;
       try {
-        const scriptContent = await withDefenseContext("script file read", () =>
-          ctx.fs.readFile(scriptPath),
+        scripts.push(
+          await withDefenseContext("script file read", () =>
+            ctx.fs.readFile(ctx.fs.resolvePath(ctx.cwd, file)),
+          ),
         );
-        scripts.push(scriptContent.replace(/\n$/, ""));
       } catch (e) {
         rethrowFatalExecutionError(e);
         return {
           stdout: "",
-          stderr: `sed: couldn't open file ${scriptFile}: No such file or directory\n`,
+          stderr: `sed: couldn't open file ${file}: No such file or directory\n`,
           exitCode: 1,
         };
       }
@@ -323,67 +266,63 @@ export const sedCommand: RuntimeCommand = {
       });
     };
 
+    const processInputs = (
+      inputs: SedInput[],
+      output: SedOutputText,
+    ): ReturnType<typeof processContent> =>
+      processContent(inputs, commands, effectiveSilent, output, sedFiles, ctx);
+
+    // Replace a file edited with -i
+    const replaceFile = async (file: string, text: string): Promise<void> => {
+      const path = ctx.fs.resolvePath(ctx.cwd, file);
+      await withDefenseContext("in-place output write", () =>
+        writeFileReplacingSymlink(ctx.fs, path, text),
+      );
+    };
+
     try {
-      if (inPlace) {
-        for (const file of files) {
-          // Skip "-" for in-place editing (can't edit stdin in-place)
-          if (file === "-") continue;
-          const content = await withDefenseContext("in-place input read", () =>
-            readInput(file),
-          );
-          if (content === undefined) continue;
-          const output = new SedOutputText();
-          sedFiles.rewind();
-          const result = await withDefenseContext("in-place processing", () =>
-            processContent(
-              [{ name: file, text: content }],
-              commands,
-              effectiveSilent,
-              output,
-              sedFiles,
-              ctx,
-            ),
-          );
-          if (result.errorMessage) {
-            return {
-              stdout: "",
-              stderr: `${result.errorMessage}\n`,
-              exitCode: result.exitCode ?? 1,
-            };
-          }
+      const inputs: SedInput[] = [];
+      for (const name of files.length > 0 ? files : ["-"]) {
+        // The standard input can't be edited in place
+        if (inPlace && name === "-") continue;
+        const text = await withDefenseContext("input file read", () =>
+          readInput(name),
+        );
+        if (text === undefined) continue;
+        if (!inPlace && !separate) {
+          inputs.push({ name, text });
+          continue;
+        }
+        const output = inPlace ? new SedOutputText() : stdout;
+        sedFiles.rewind();
+        const result = await withDefenseContext("file processing", () =>
+          processInputs([{ name, text }], output),
+        );
+        if (result.errorMessage) {
+          stderr.write(`${result.errorMessage}\n`);
+          exitCode = result.exitCode ?? 1;
+          break;
+        }
+        if (inPlace) {
           try {
-            await withDefenseContext("in-place output write", () =>
-              writeFileReplacingSymlink(
-                ctx.fs,
-                ctx.fs.resolvePath(ctx.cwd, file),
-                output.text,
-              ),
+            await withDefenseContext("in-place edit", () =>
+              replaceFile(name, output.text),
             );
           } catch (e) {
             rethrowFatalExecutionError(e);
-            stderr.write(`sed: couldn't write ${file}\n`);
+            stderr.write(`sed: couldn't write ${name}\n`);
             exitCode = 4;
             break;
           }
-          if (result.quit) break;
         }
-      } else {
-        const inputs: SedInput[] = [];
-        for (const name of files.length > 0 ? files : ["-"]) {
-          const text = await withDefenseContext("input file read", () =>
-            readInput(name),
-          );
-          if (text) inputs.push({ name, text });
+        if (result.quit) {
+          exitCode = result.exitCode ?? exitCode;
+          break;
         }
-        const result = await withDefenseContext("final processing", () =>
-          processContent(
-            inputs,
-            commands,
-            effectiveSilent,
-            stdout,
-            sedFiles,
-            ctx,
-          ),
+      }
+      if (!inPlace && !separate) {
+        const result = await withDefenseContext("processing", () =>
+          processInputs(inputs, stdout),
         );
         if (result.errorMessage) stderr.write(`${result.errorMessage}\n`);
         exitCode = result.exitCode ?? exitCode;

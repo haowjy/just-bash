@@ -68,22 +68,26 @@ const POSIX_CLASSES = new Map<string, string>([
   ["[:xdigit:]", "0123456789ABCDEFabcdef"],
 ]);
 
+/** Expand a SET into its characters, each a whole code point. */
 function expandRange(
-  set: string,
+  setText: string,
   maxLength: number,
   maxIterations: number,
   budget: { iterations: number },
-): string {
-  let result = "";
+): string[] {
+  const set = Array.from(setText);
+  const result: string[] = [];
+  let length = 0;
   let i = 0;
   const append = (value: string): void => {
-    if (value.length > maxLength - result.length) {
+    if (value.length > maxLength - length) {
       throw new ExecutionLimitError(
         `tr: expanded SET exceeds string length limit (${maxLength})`,
         "string_length",
       );
     }
-    result += value;
+    length += value.length;
+    result.push(...value);
   };
   const useIterations = (count = 1): void => {
     if (count > maxIterations - budget.iterations) {
@@ -101,7 +105,7 @@ function expandRange(
     if (set[i] === "[" && set[i + 1] === ":") {
       let found = false;
       for (const [className, chars] of POSIX_CLASSES) {
-        if (set.slice(i).startsWith(className)) {
+        if (set.slice(i, i + className.length).join("") === className) {
           append(chars);
           i += className.length;
           found = true;
@@ -129,18 +133,18 @@ function expandRange(
 
     // Handle character ranges like a-z
     if (i + 2 < set.length && set[i + 1] === "-") {
-      const start = set.charCodeAt(i);
-      const end = set.charCodeAt(i + 2);
+      const start = set[i].codePointAt(0) as number;
+      const end = set[i + 2].codePointAt(0) as number;
       const rangeLength = end >= start ? end - start + 1 : 0;
       useIterations(rangeLength);
-      if (rangeLength > maxLength - result.length) {
+      if (rangeLength > maxLength - length) {
         throw new ExecutionLimitError(
           `tr: expanded SET exceeds string length limit (${maxLength})`,
           "string_length",
         );
       }
       for (let code = start; code <= end; code++) {
-        result += String.fromCharCode(code);
+        append(String.fromCodePoint(code));
       }
       i += 3;
       continue;
@@ -196,8 +200,8 @@ export const trCommand: RuntimeCommand = {
       };
     }
 
-    let set1Raw: string;
-    let set2: string;
+    let set1Raw: string[];
+    let set2: string[];
     const maxStringLength = Math.min(
       ctx.limits.maxInputBytes,
       ctx.limits.maxStringLength,
@@ -224,7 +228,7 @@ export const trCommand: RuntimeCommand = {
               maxIterations,
               expansionBudget,
             )
-          : "";
+          : [];
     } catch (e) {
       rethrowFatalExecutionError(e);
       const message = sanitizeErrorMessage((e as Error).message);

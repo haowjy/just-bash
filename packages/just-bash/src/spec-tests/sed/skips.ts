@@ -24,7 +24,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
   ],
   ["busybox-sed.tests:sed NUL in command", "NUL bytes in command file"],
   ["busybox-sed.tests:sed subst+write", "w command with multiple files"],
-  ["busybox-sed.tests:sed clusternewline", "insert/p command output ordering"],
   [
     "busybox-sed.tests:sed selective matches noinsert newline",
     "trailing newline with matches only in first file",
@@ -47,10 +46,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
   // ============================================================
   // PythonSed unit tests
   // ============================================================
-  [
-    "pythonsed-unit.suite:syntax: terminating commands - aic",
-    "#n special comment not supported",
-  ],
   [
     "pythonsed-unit.suite:regexp address: separators",
     "custom regex delimiter \\x not supported",

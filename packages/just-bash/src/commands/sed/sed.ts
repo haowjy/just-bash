@@ -21,16 +21,13 @@ import type {
 import { hasHelpFlag, showHelp, unknownOption } from "../help.js";
 import {
   createInitialState,
-  type ExecuteContext,
+  DEFAULT_MAX_ITERATIONS,
+  endCycle,
   executeCommands,
+  readNextLine,
 } from "./executor.js";
 import { parseMultipleScripts } from "./parser.js";
-import type {
-  RangeState,
-  SedCommand,
-  SedExecutionLimits,
-  SedState,
-} from "./types.js";
+import type { SedCommand, SedExecutionLimits } from "./types.js";
 
 const sedHelp = {
   name: "sed",
@@ -76,7 +73,20 @@ Addresses:
   first~step                    every step-th line starting at first`,
 };
 
+/** Joins what sed prints, ending an open line only when more follows it. */
+class SedOutputText {
+  text = "";
+  private open = false;
+
+  write(text: string, open = false): void {
+    this.text += this.open ? `\n${text}` : text;
+    this.open = open;
+  }
+}
+
 interface ProcessContentOptions {
+  /** What r and R read from /dev/stdin */
+  stdin?: RuntimeCommandContext["stdin"];
   limits?: Required<ExecutionLimits>;
   filename?: string;
   fs?: RuntimeCommandContext["fs"];
@@ -91,7 +101,7 @@ async function processContent(
   silent: boolean,
   options: ProcessContentOptions = {},
 ): Promise<{ output: string; exitCode?: number; errorMessage?: string }> {
-  const { limits, filename, fs, cwd, coverage, requireDefenseContext } =
+  const { limits, filename, fs, cwd, stdin, coverage, requireDefenseContext } =
     options;
   assertDefenseContext(requireDefenseContext, "sed", "processing entry");
   const withDefenseContext = <T>(
@@ -100,45 +110,18 @@ async function processContent(
   ): Promise<T> =>
     awaitWithDefenseContext(requireDefenseContext, "sed", phase, op);
 
-  // Track if input ended with newline - needed for preserving trailing newline behavior
-  const inputEndsWithNewline = content.endsWith("\n");
-
-  const lines = content.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
-  }
-
-  const totalLines = lines.length;
-  let output = "";
-  let exitCode: number | undefined;
-  // Track if the last output came from auto-print (to determine trailing newline behavior)
-  // Only auto-print should have its trailing newline stripped when input has no trailing newline
-  let lastOutputWasAutoPrint = false;
-
   // Extract max output size from limits (respect both maxStringLength and maxOutputSize)
   const maxOutputSize = limits
     ? Math.min(limits.maxStringLength, limits.maxOutputSize)
     : 0;
-  const appendOutput = (text: string): void => {
-    output += text;
-    if (maxOutputSize > 0 && output.length > maxOutputSize) {
+  const checkOutputSize = (size: number): void => {
+    if (maxOutputSize > 0 && size > maxOutputSize) {
       throw new ExecutionLimitError(
         `sed: output size limit exceeded (${maxOutputSize} bytes)`,
         "string_length",
       );
     }
   };
-
-  // Persistent state across all lines
-  let holdSpace = "";
-  let lastPattern: string | undefined;
-  const rangeStates = new Map<string, RangeState>();
-
-  // For file I/O: track line positions for R command, accumulate writes
-  const fileLineCache = new Map<string, string[]>();
-  const fileLinePositions = new Map<string, number>();
-  const fileWrites = new Map<string, string>();
-  let totalFileWriteChars = 0;
 
   // Convert to SedExecutionLimits format
   const sedLimits: SedExecutionLimits | undefined = limits
@@ -148,214 +131,117 @@ async function processContent(
       }
     : undefined;
 
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-    const state: SedState = {
-      ...createInitialState(totalLines, filename, rangeStates),
-      patternSpace: lines[lineIndex],
-      holdSpace: holdSpace,
-      lastPattern: lastPattern,
-      lineNumber: lineIndex + 1,
-      totalLines,
-      substitutionMade: false, // Reset for each new line (T command behavior)
-      coverage,
-    };
+  const state = createInitialState(content, { silent, filename, coverage });
+  const output = new SedOutputText();
 
-    // Create execution context for N command
-    const ctx: ExecuteContext = {
-      lines,
-      currentLineIndex: lineIndex,
-    };
+  // For file I/O: r and R files by path, accumulated w and W writes
+  const filesRead = new Map<string, { content: string; pos: number }>();
+  const fileWrites = new Map<string, SedOutputText>();
+  let totalFileWriteChars = 0;
 
-    // Execute commands with support for D command cycle restart
-    let cycleIterations = 0;
-    const maxCycleIterations = 10000;
-    // Reset lines consumed counter for this cycle
-    state.linesConsumedInCycle = 0;
-    do {
-      cycleIterations++;
-      if (cycleIterations > maxCycleIterations) {
-        // Prevent infinite loops
-        break;
-      }
-
-      state.restartCycle = false;
-      state.pendingFileReads = [];
-      state.pendingFileWrites = [];
-
-      // Execute commands - lines consumed are tracked in state.linesConsumedInCycle
-      executeCommands(commands, state, ctx, sedLimits);
-
-      // Process pending file reads within output size budget
-      if (fs && cwd) {
-        let pendingReadChars = 0;
-        for (const read of state.pendingFileReads) {
-          const filePath = fs.resolvePath(cwd, read.filename);
-          try {
-            if (read.wholeFile) {
-              // r command - read entire file, append after current line
-              const fileContent = await withDefenseContext(
-                "read command file",
-                () => fs.readFile(filePath),
+  // What r or R prints: the whole file, or its next line
+  const readCommandFile = async (
+    name: string,
+    firstLine: boolean,
+  ): Promise<string> => {
+    if (!fs || !cwd) return "";
+    const filePath = fs.resolvePath(cwd, name);
+    let file = filesRead.get(filePath);
+    if (!file) {
+      let fileContent = "";
+      try {
+        fileContent =
+          filePath === "/dev/stdin" && stdin !== undefined
+            ? decodeBytesToUtf8(stdin)
+            : await withDefenseContext("read command file", () =>
+                fs.readFile(filePath),
               );
-              const trimmed = fileContent.replace(/\n$/, "");
-              if (
-                maxOutputSize > 0 &&
-                trimmed.length + 1 > maxOutputSize - pendingReadChars
-              ) {
-                throw new ExecutionLimitError(
-                  `sed: output size limit exceeded (${maxOutputSize} bytes)`,
-                  "string_length",
-                );
-              }
-              pendingReadChars += trimmed.length + 1;
-              state.appendBuffer.push(trimmed);
-            } else {
-              // R command - read one line from file
-              if (!fileLineCache.has(filePath)) {
-                const fileContent = await withDefenseContext(
-                  "read command file line cache",
-                  () => fs.readFile(filePath),
-                );
-                fileLineCache.set(filePath, fileContent.split("\n"));
-                fileLinePositions.set(filePath, 0);
-              }
-              const fileLines = fileLineCache.get(filePath);
-              const pos = fileLinePositions.get(filePath);
-              if (fileLines && pos !== undefined && pos < fileLines.length) {
-                const lineText = fileLines[pos];
-                if (
-                  maxOutputSize > 0 &&
-                  lineText.length + 1 > maxOutputSize - pendingReadChars
-                ) {
-                  throw new ExecutionLimitError(
-                    `sed: output size limit exceeded (${maxOutputSize} bytes)`,
-                    "string_length",
-                  );
-                }
-                pendingReadChars += lineText.length + 1;
-                state.appendBuffer.push(lineText);
-                fileLinePositions.set(filePath, pos + 1);
-              }
-            }
-          } catch (e) {
-            rethrowFatalExecutionError(e);
-            // File not found - silently ignore (matches GNU sed behavior)
-          }
-        }
-
-        // Accumulate file writes within the output size budget
-        for (const write of state.pendingFileWrites) {
-          if (
-            maxOutputSize > 0 &&
-            write.content.length > maxOutputSize - totalFileWriteChars
-          ) {
-            throw new ExecutionLimitError(
-              `sed: output size limit exceeded (${maxOutputSize} bytes)`,
-              "string_length",
-            );
-          }
-          totalFileWriteChars += write.content.length;
-          const filePath = fs.resolvePath(cwd, write.filename);
-          const existing = fileWrites.get(filePath) || "";
-          fileWrites.set(filePath, existing + write.content);
-        }
+      } catch (e) {
+        rethrowFatalExecutionError(e);
+        // File not found - silently ignore (matches GNU sed behavior)
       }
-    } while (
-      state.restartCycle &&
-      !state.deleted &&
-      !state.quit &&
-      !state.quitSilent
-    );
-
-    // Update main line index with total lines consumed during this cycle
-    lineIndex += state.linesConsumedInCycle;
-
-    // Preserve state for next line
-    holdSpace = state.holdSpace;
-    lastPattern = state.lastPattern;
-
-    // Output from n command (respects silent mode) - must come before other outputs
-    if (!silent) {
-      for (const ln of state.nCommandOutput) {
-        appendOutput(`${ln}\n`);
-      }
+      file = { content: fileContent, pos: 0 };
+      filesRead.set(filePath, file);
     }
+    if (!firstLine) return file.content;
+    const newline = file.content.indexOf("\n", file.pos);
+    const end = newline === -1 ? file.content.length : newline + 1;
+    const text = file.content.slice(file.pos, end);
+    file.pos = end;
+    return text;
+  };
 
-    // Output line numbers from = command (and l, F commands, p command)
-    const hadLineNumberOutput = state.lineNumberOutput.length > 0;
-    for (const ln of state.lineNumberOutput) {
-      appendOutput(`${ln}\n`);
-    }
+  const maxRestarts = sedLimits?.maxIterations ?? DEFAULT_MAX_ITERATIONS;
+  let restarts = 0; // D restarts since a line was last read
 
-    // Handle insert commands (marked with __INSERT__ prefix)
-    const inserts: string[] = [];
-    const appends: string[] = [];
-    for (const item of state.appendBuffer) {
-      if (item.startsWith("__INSERT__")) {
-        inserts.push(item.slice(10));
-      } else {
-        appends.push(item);
-      }
-    }
-
-    // Output inserts before the line
-    for (const text of inserts) {
-      appendOutput(`${text}\n`);
-    }
-
-    // Handle output - Q (quitSilent) suppresses the final print
-    // Track whether output came from auto-print or explicit print (for trailing newline handling)
-    let hadPatternSpaceOutput = false;
-    if (!state.deleted && !state.quitSilent) {
-      if (silent) {
-        if (state.printed) {
-          appendOutput(`${state.patternSpace}\n`);
-          hadPatternSpaceOutput = true; // Explicit print in silent mode
-        }
-      } else {
-        appendOutput(`${state.patternSpace}\n`);
-        hadPatternSpaceOutput = true; // Auto-print in non-silent mode
-      }
-    } else if (state.changedText !== undefined) {
-      // c command: output changed text in place of pattern space
-      appendOutput(`${state.changedText}\n`);
-      hadPatternSpaceOutput = true;
-    }
-
-    // Output appends after the line
-    for (const text of appends) {
-      appendOutput(`${text}\n`);
-    }
-
-    // Track if this line produced output that should have trailing newline stripped
-    // This includes: explicit print (lineNumberOutput from p command or /p flag),
-    // pattern space output (auto-print or explicit via state.printed), but NOT appends
-    const hadOutput = hadLineNumberOutput || hadPatternSpaceOutput;
-    lastOutputWasAutoPrint = hadOutput && appends.length === 0;
-
-    // Check for quit commands or errors
-    if (state.quit || state.quitSilent) {
-      if (state.exitCode !== undefined) {
-        exitCode = state.exitCode;
-      }
-      if (state.errorMessage) {
-        // Early exit on error
-        return {
-          output: "",
-          exitCode: exitCode || 1,
-          errorMessage: state.errorMessage,
-        };
-      }
+  while (!state.quit) {
+    if (state.restartCycle) {
+      state.restartCycle = false;
+    } else if (!readNextLine(state)) {
       break;
     }
+    const { lineNumber } = state;
+
+    executeCommands(commands, state, sedLimits);
+
+    if (state.errorMessage) {
+      return {
+        output: "",
+        exitCode: state.exitCode || 1,
+        errorMessage: state.errorMessage,
+      };
+    }
+
+    restarts =
+      state.restartCycle && state.lineNumber === lineNumber ? restarts + 1 : 0;
+    if (restarts > maxRestarts) {
+      throw new ExecutionLimitError(
+        `sed: command execution exceeded maximum iterations (${maxRestarts})`,
+        "iterations",
+      );
+    }
+
+    endCycle(state, sedLimits);
+
+    for (const item of state.output) {
+      const { text, open } =
+        "file" in item
+          ? {
+              text: await withDefenseContext("read command text", () =>
+                readCommandFile(item.file, item.firstLine),
+              ),
+            }
+          : item;
+      // An R whose file has run out prints nothing, not even a missing newline
+      if ("file" in item && item.firstLine && text === "") continue;
+      checkOutputSize(output.text.length + text.length);
+      output.write(text, open);
+    }
+    state.output = [];
+    if (!state.restartCycle) state.bufferedOutputChars = 0;
+
+    if (fs && cwd) {
+      for (const { filename, text, open } of state.pendingFileWrites) {
+        totalFileWriteChars += text.length + 1;
+        checkOutputSize(totalFileWriteChars);
+        const filePath = fs.resolvePath(cwd, filename);
+        let file = fileWrites.get(filePath);
+        if (!file) {
+          file = new SedOutputText();
+          fileWrites.set(filePath, file);
+        }
+        file.write(open ? text : `${text}\n`, open);
+      }
+    }
+    state.pendingFileWrites = [];
   }
 
   // Flush all accumulated file writes at end
   if (fs && cwd) {
-    for (const [filePath, fileContent] of fileWrites) {
+    for (const [filePath, file] of fileWrites) {
       try {
         await withDefenseContext("flush pending file writes", () =>
-          writeFileReplacingSymlink(fs, filePath, fileContent),
+          writeFileReplacingSymlink(fs, filePath, file.text),
         );
       } catch (e) {
         rethrowFatalExecutionError(e);
@@ -364,17 +250,7 @@ async function processContent(
     }
   }
 
-  // If input didn't end with newline, strip trailing newline from output
-  // BUT only if the last output was from auto-print (non-silent mode, no explicit prints/appends)
-  if (
-    !inputEndsWithNewline &&
-    lastOutputWasAutoPrint &&
-    output.endsWith("\n")
-  ) {
-    output = output.slice(0, -1);
-  }
-
-  return { output, exitCode };
+  return { output: output.text, exitCode: state.exitCode };
 }
 
 export const sedCommand: RuntimeCommand = {
@@ -538,6 +414,7 @@ export const sedCommand: RuntimeCommand = {
             processContent(fileContent, commands, effectiveSilent, {
               limits: ctx.limits,
               filename: file,
+              stdin: ctx.stdin,
               fs: ctx.fs,
               cwd: ctx.cwd,
               coverage: ctx.coverage,
@@ -679,6 +556,7 @@ export const sedCommand: RuntimeCommand = {
         processContent(content, commands, effectiveSilent, {
           limits: ctx.limits,
           filename: files.length === 1 ? files[0] : undefined,
+          stdin: ctx.stdin,
           fs: ctx.fs,
           cwd: ctx.cwd,
           coverage: ctx.coverage,

@@ -518,8 +518,13 @@ function executeCommand(
       break;
 
     case "change":
-      // The text of a range is printed once, at its end
-      if (!cmd.address || !state.rangeStates.get(cmd.address)?.active) {
+      // The text comes once and at the end when the lines are a range. GNU sed
+      // prints none when the input ends first, which only deletes the lines.
+      if (
+        !cmd.address ||
+        !state.rangeStates.get(cmd.address)?.active ||
+        state.lineNumber === state.totalLines
+      ) {
         recordBufferedOutput(state, cmd.text, limits);
         state.output.push({ text: cmd.text });
       }

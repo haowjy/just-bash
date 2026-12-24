@@ -151,7 +151,8 @@ export class CaseConverter {
       return;
     }
     this.mode = to;
-    this.next = undefined;
+    // GNU sed forgets a \u before \L, so \u\L& would not start with a capital
+    if (to === "E") this.next = undefined;
   }
 
   convert(text: string): string {
@@ -167,8 +168,7 @@ export class CaseConverter {
   }
 }
 
-/** Characters whose other case is more than one character stay as they are (GNU). */
+/** Unlike GNU sed, a character can become two, as ß becomes SS. */
 function convertCase(ch: string, upper: boolean): string {
-  const converted = upper ? ch.toUpperCase() : ch.toLowerCase();
-  return [...converted].length === 1 ? converted : ch;
+  return upper ? ch.toUpperCase() : ch.toLowerCase();
 }

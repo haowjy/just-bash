@@ -3,6 +3,7 @@
  * Used by printf command and find -printf
  */
 
+import { readByteEscapes } from "../../byte-escapes.js";
 import { utf8ByteLength } from "../../encoding.js";
 import { ExecutionLimitError } from "../../interpreter/errors.js";
 
@@ -153,6 +154,11 @@ export function processEscapes(
 
   while (i < str.length) {
     if (str[i] === "\\" && i + 1 < str.length) {
+      const bytes = readByteEscapes(str, i, "\\NNN");
+      if (bytes) {
+        [result, i] = [result + bytes.text, bytes.end];
+        continue;
+      }
       const next = str[i + 1];
       switch (next) {
         case "n":
@@ -193,59 +199,6 @@ export function processEscapes(
           result += "\x1b";
           i += 2;
           break;
-        case "0":
-        case "1":
-        case "2":
-        case "3":
-        case "4":
-        case "5":
-        case "6":
-        case "7": {
-          // Octal escape sequence
-          let octal = "";
-          let j = i + 1;
-          while (j < str.length && j < i + 4 && /[0-7]/.test(str[j])) {
-            octal += str[j];
-            j++;
-          }
-          result += String.fromCharCode(parseInt(octal, 8));
-          i = j;
-          break;
-        }
-        case "x": {
-          // Hex escape sequence \xHH
-          // Collect consecutive \xHH escapes and try to decode as UTF-8
-          const bytes: number[] = [];
-          let j = i;
-          while (
-            j + 3 < str.length &&
-            str[j] === "\\" &&
-            str[j + 1] === "x" &&
-            /[0-9a-fA-F]{2}/.test(str.slice(j + 2, j + 4))
-          ) {
-            bytes.push(parseInt(str.slice(j + 2, j + 4), 16));
-            j += 4;
-          }
-
-          if (bytes.length > 0) {
-            // Try to decode the bytes as UTF-8
-            try {
-              const decoder = new TextDecoder("utf-8", { fatal: true });
-              result += decoder.decode(new Uint8Array(bytes));
-            } catch {
-              // If not valid UTF-8, fall back to Latin-1 (1:1 byte to codepoint)
-              for (const byte of bytes) {
-                result += String.fromCharCode(byte);
-              }
-            }
-            i = j;
-          } else {
-            // No valid hex escape, keep the backslash
-            result += str[i];
-            i++;
-          }
-          break;
-        }
         case "u": {
           // Unicode escape \uHHHH (1-4 hex digits)
           let hex = "";

@@ -127,9 +127,9 @@ describe("sed command", () => {
     const result = await env.exec("sed 's/a/b/' /test/nonexistent.txt");
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(
-      "sed: /test/nonexistent.txt: No such file or directory\n",
+      "sed: can't read /test/nonexistent.txt: No such file or directory\n",
     );
-    expect(result.exitCode).toBe(1);
+    expect(result.exitCode).toBe(2);
   });
 
   it("should handle empty replacement", async () => {
@@ -384,12 +384,12 @@ describe("sed command", () => {
         cwd: "/",
       });
       // H appends each line to hold space
-      // After line a: hold = "a"
-      // After line b: hold = "a\nb"
-      // After line c: hold = "a\nb\nc"
-      // $G appends hold to pattern: "c" + "\n" + "a\nb\nc" = "c\na\nb\nc"
+      // After line a: hold = "\na"
+      // After line b: hold = "\na\nb"
+      // After line c: hold = "\na\nb\nc"
+      // $G appends hold to pattern: "c" + "\n" + "\na\nb\nc" = "c\n\na\nb\nc"
       const result = await env.exec("sed 'H;$G' /test.txt");
-      expect(result.stdout).toBe("a\nb\nc\na\nb\nc\n");
+      expect(result.stdout).toBe("a\nb\nc\n\na\nb\nc\n");
     });
 
     it("should copy hold space to pattern space with g", async () => {

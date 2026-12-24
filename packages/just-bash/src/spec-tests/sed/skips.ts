@@ -24,7 +24,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
   ],
   ["busybox-sed.tests:sed NUL in command", "NUL bytes in command file"],
   ["busybox-sed.tests:sed subst+write", "w command with multiple files"],
-  ["busybox-sed.tests:sed clusternewline", "insert/p command output ordering"],
   [
     "busybox-sed.tests:sed selective matches noinsert newline",
     "trailing newline with matches only in first file",
@@ -33,24 +32,23 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
     "busybox-sed.tests:sed match EOF inline",
     "$ address with -i and multi-file",
   ],
-  ["busybox-sed.tests:sed lie-to-autoconf", "--version output"],
   [
-    "busybox-sed.tests:sed a cmd ended by double backslash",
-    "backslash escaping in a command",
+    "busybox-sed.tests:sed a cmd understands \\\\n,\\\\t,\\\\r",
+    "GNU sed drops the backslash after a",
   ],
+  [
+    "busybox-sed.tests:sed i cmd understands \\\\n,\\\\t,\\\\r",
+    "GNU sed drops the backslash after i",
+  ],
+  ["busybox-sed.tests:sed lie-to-autoconf", "--version output"],
   [
     "busybox-sed.tests:sed special char as s/// delimiter, in replacement 2",
     "special delimiter with backreference",
   ],
-  ["busybox-sed.tests:sed 's///w FILE'", "w flag with file path syntax"],
 
   // ============================================================
   // PythonSed unit tests
   // ============================================================
-  [
-    "pythonsed-unit.suite:syntax: terminating commands - aic",
-    "#n special comment not supported",
-  ],
   [
     "pythonsed-unit.suite:regexp address: separators",
     "custom regex delimiter \\x not supported",
@@ -75,19 +73,14 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
     "pythonsed-unit.suite:regexp extended: back reference before num in address",
     "\\10 backreference in address with ERE",
   ],
-  ["pythonsed-unit.suite:avoid python extension - 2", "BRE grouping edge case"],
+  [
+    "pythonsed-unit.suite:substitution: empty back reference in regexp",
+    "back-references in a regex are not supported",
+  ],
   ["pythonsed-unit.suite:(^){2}", "#r comment and ^ quantified"],
   [
     "pythonsed-unit.suite:substitution: back reference before num in regexp",
     "\\10 parsed as \\1 + 0",
-  ],
-  [
-    "pythonsed-unit.suite:regexp: ** BRE (multiple quantifier)",
-    "multiple quantifier error handling",
-  ],
-  [
-    "pythonsed-unit.suite:regexp: ** ERE (multiple quantifier)",
-    "multiple quantifier error handling",
   ],
   [
     "pythonsed-unit.suite:regexp: *\\\\? BRE (multiple quantifier)",

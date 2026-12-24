@@ -1,8 +1,11 @@
 // Parser for sed scripts using lexer-based tokenization
 
+import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import { ExecutionLimitError } from "../../interpreter/errors.js";
 import { utf8ByteLength } from "../printf/escapes.js";
+import { decodeRegexEscapes, parseReplacement } from "./escapes.js";
 import { SedLexer, type SedToken, SedTokenType } from "./lexer.js";
+import { compileSedRegex } from "./sed-regex.js";
 import type { AddressRange, SedAddress, SedCommand } from "./types.js";
 
 interface ParseResult {
@@ -285,21 +288,43 @@ class SedParser {
     this.advance();
 
     const flags = token.flags || "";
-    let nthOccurrence: number | undefined;
-    const numMatch = flags.match(/(\d+)/);
-    if (numMatch) {
-      nthOccurrence = parseInt(numMatch[1], 10);
+    const numbers = flags.match(/\d+/g) ?? [];
+    const flagError = /g.*g/.test(flags)
+      ? "multiple `g' options to `s' command"
+      : /p.*p/.test(flags)
+        ? "multiple `p' options to `s' command"
+        : numbers.length > 1
+          ? "multiple number options to `s' command"
+          : Number(numbers[0] ?? 1) === 0
+            ? "number option to `s' command may not be zero"
+            : undefined;
+    if (flagError) return { command: null, error: flagError };
+    const nthOccurrence = numbers.length ? Number(numbers[0]) : undefined;
+
+    const pattern = decodeRegexEscapes(token.pattern ?? "");
+    const replacement = parseReplacement(token.replacement ?? "");
+    const { groups, error } = this.checkRegex(pattern, this.extendedRegex);
+    if (error) return { command: null, error };
+    for (const part of replacement) {
+      if (groups !== undefined && "group" in part && part.group > groups) {
+        return {
+          command: null,
+          error: `invalid reference \\${part.group} on \`s' command's RHS`,
+        };
+      }
     }
 
     return {
       command: {
         type: "substitute",
         address,
-        pattern: token.pattern || "",
-        replacement: token.replacement || "",
+        pattern,
+        replacement,
         global: flags.includes("g"),
         ignoreCase: flags.includes("i") || flags.includes("I"),
         printOnMatch: flags.includes("p"),
+        multiline: /m/i.test(flags),
+        writeFile: token.filename,
         nthOccurrence,
         extendedRegex: this.extendedRegex,
       },
@@ -422,6 +447,8 @@ class SedParser {
     if (start === undefined) {
       return undefined;
     }
+    const startError = this.checkAddress(start);
+    if (startError) return { error: startError };
 
     // Check for range separator or relative offset (GNU extension: ,+N)
     let end: SedAddress | undefined;
@@ -438,7 +465,37 @@ class SedParser {
       }
     }
 
+    const endError = this.checkAddress(end);
+    if (endError) return { error: endError };
+
     return { address: { start, end } };
+  }
+
+  private checkAddress(address: SedAddress | undefined): string | undefined {
+    if (typeof address !== "object" || !("pattern" in address))
+      return undefined;
+    return this.checkRegex(address.pattern, false).error;
+  }
+
+  /** The number of groups in a regex, or why it cannot be used. */
+  private checkRegex(
+    pattern: string,
+    extended: boolean,
+  ): { groups?: number; error?: string } {
+    // An empty regex stands for the last one used, known only when it runs
+    if (pattern === "") return { groups: undefined };
+    try {
+      compileSedRegex(pattern, extended);
+      // An empty alternative always matches, and the match lists every group
+      const match = compileSedRegex(
+        extended ? `${pattern}|` : `${pattern}\\|`,
+        extended,
+      ).exec("");
+      return { groups: match ? match.length - 1 : 0 };
+    } catch (error) {
+      rethrowFatalExecutionError(error);
+      return { error: `unsupported or invalid regular expression: ${pattern}` };
+    }
   }
 
   private parseAddress(): SedAddress | undefined {
@@ -455,7 +512,7 @@ class SedParser {
 
       case SedTokenType.PATTERN:
         this.advance();
-        return { pattern: token.pattern || (token.value as string) };
+        return { pattern: decodeRegexEscapes(token.pattern ?? "") };
 
       case SedTokenType.STEP:
         this.advance();
@@ -507,9 +564,6 @@ class SedParser {
  * Also detects #n or #r special comments at the start of the first script:
  * - #n enables silent mode (equivalent to -n flag)
  * - #r enables extended regex mode (equivalent to -r/-E flag)
- *
- * Handles backslash continuation across -e arguments:
- * - If a script ends with \, the next script is treated as continuation
  */
 export function parseMultipleScripts(
   scripts: string[],
@@ -543,45 +597,16 @@ export function parseMultipleScripts(
   let silentMode = false;
   let extendedRegexFromComment = false;
 
-  // First, join scripts that have backslash continuation
-  // e.g., -e 'a\' -e 'text' becomes 'a\ntext'
-  const joinedScripts: string[] = [];
-  for (let i = 0; i < scripts.length; i++) {
-    let script = scripts[i];
-
-    // Handle #n/#r comments in first script
-    if (joinedScripts.length === 0 && i === 0) {
-      const match = script.match(/^#([nr]+)\s*(?:\n|$)/i);
-      if (match) {
-        const flags = match[1].toLowerCase();
-        if (flags.includes("n")) {
-          silentMode = true;
-        }
-        if (flags.includes("r")) {
-          extendedRegexFromComment = true;
-        }
-        script = script.slice(match[0].length);
-      }
-    }
-
-    // Check if last script ends with backslash (continuation)
-    // For a/i/c commands, the backslash indicates text continues on next line
-    // Keep the backslash so the lexer knows to read the text from the next line
-    if (
-      joinedScripts.length > 0 &&
-      joinedScripts[joinedScripts.length - 1].endsWith("\\")
-    ) {
-      // Keep trailing backslash and join with newline
-      const lastScript = joinedScripts[joinedScripts.length - 1];
-      joinedScripts[joinedScripts.length - 1] = `${lastScript}\n${script}`;
-    } else {
-      joinedScripts.push(script);
-    }
+  // Join all scripts with newlines to form a single script, so that a group or
+  // the text of a\ can continue in the next -e
+  let combinedScript = scripts.join("\n");
+  const match = combinedScript.match(/^#([nr]+)\s*(?:\n|$)/i);
+  if (match) {
+    const flags = match[1].toLowerCase();
+    silentMode = flags.includes("n");
+    extendedRegexFromComment = flags.includes("r");
+    combinedScript = combinedScript.slice(match[0].length);
   }
-
-  // Join all scripts with newlines to form a single script
-  // This is necessary for grouped commands { } where { and } may be in different -e arguments
-  const combinedScript = joinedScripts.join("\n");
 
   const parser = new SedParser(
     [combinedScript],

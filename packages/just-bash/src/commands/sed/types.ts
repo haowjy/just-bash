@@ -26,6 +26,12 @@ export interface AddressRange {
   negated?: boolean; // ! modifier - negate the address match
 }
 
+/** A piece of the replacement in `s`: plain text, \1 or & (group 0), or \U etc. */
+export type ReplacementPart =
+  | { text: string }
+  | { group: number }
+  | { caseChange: "U" | "L" | "E" | "u" | "l" };
+
 export type SedCommandType =
   | "substitute"
   | "print"
@@ -65,11 +71,13 @@ export interface SubstituteCommand {
   type: "substitute";
   address?: AddressRange;
   pattern: string;
-  replacement: string;
+  replacement: ReplacementPart[];
   global: boolean;
   ignoreCase: boolean;
   printOnMatch: boolean;
-  nthOccurrence?: number; // Replace only Nth occurrence (1-based)
+  nthOccurrence?: number; // Replace from the Nth occurrence (1-based), only it without g
+  multiline: boolean; // M: ^ and $ also match around newlines
+  writeFile?: string; // w: also write the result to a file
   extendedRegex?: boolean; // Use extended regex
 }
 
@@ -285,38 +293,52 @@ export type SedCommand =
   | WriteFirstLineCommand
   | ExecuteCommand;
 
+/**
+ * Something to print. `open` marks an input line that had no newline: one is
+ * added only when more output follows it.
+ */
+export type SedOutput =
+  | { text: string; open?: boolean; to?: string } // to: the file of w or W
+  | { file: string; firstLine: boolean }; // r and R, read when printed
+
+/** An input file. Its name is what `F` prints. */
+export interface SedInput {
+  name: string;
+  text: string;
+}
+
 export interface SedState {
+  lines: string[];
+  nameChanges: Map<number, string>; // Lines read before each file, to its name
+  inputEndsWithNewline: boolean;
+  lineNumber: number; // Lines read so far
+  totalLines: number;
+  currentFilename: string; // For F command
+  silent: boolean; // -n
+
   patternSpace: string;
   holdSpace: string;
-  lineNumber: number;
-  totalLines: number;
-  deleted: boolean;
-  printed: boolean;
+  // Whether each space ends with a newline when printed. False only for text
+  // from a last line that has none.
+  patternHasNewline: boolean;
+  holdHasNewline: boolean;
+
+  output: SedOutput[]; // In command order, taken by the caller after each cycle
+  appendQueue: SedOutput[]; // a, r, R: printed when the cycle ends or n/N reads
+  bufferedOutputChars: number; // Size of output and appendQueue
+
+  deleted: boolean; // End the cycle without printing the pattern space
+  restartCycle: boolean; // For D command: restart cycle without reading new line
   quit: boolean;
-  quitSilent: boolean; // For Q command: quit without printing
   exitCode?: number; // Exit code from q/Q command
   errorMessage?: string; // Error message (for v command, etc.)
-  appendBuffer: string[]; // Lines to append after current line
-  changedText?: string; // For c command: text to output in place of pattern space
   substitutionMade: boolean; // Track if substitution was made (for 't' command)
-  lineNumberOutput: string[]; // Output from '=' command
-  nCommandOutput: string[]; // Output from 'n' command (respects silent mode)
-  restartCycle: boolean; // For D command: restart cycle without reading new line
-  inDRestartedCycle: boolean; // Track if we're in a cycle restarted by D
-  currentFilename?: string; // For F command
-  // For file I/O commands (deferred execution)
-  pendingFileReads: Array<{ filename: string; wholeFile: boolean }>;
-  pendingFileWrites: Array<{ filename: string; content: string }>;
   // Range state tracking for pattern ranges like /start/,/end/
   rangeStates: Map<string, RangeState>;
   // Last used regex pattern for empty regex reuse (//)
   lastPattern?: string;
-  // For cross-group branching: when a branch inside a group can't find its label
+  // Set when a branch leaves a group: its label, or "" for the end of the script
   branchRequest?: string;
-  // Track total lines consumed during this execution cycle (for N command)
-  linesConsumedInCycle: number;
-  // Track buffered output bytes produced within a single cycle (p/P/=/l/a/i/n)
-  bufferedOutputChars?: number;
   // Feature coverage writer for fuzzing instrumentation
   coverage?: FeatureCoverageWriter;
 }

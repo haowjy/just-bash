@@ -77,12 +77,11 @@ export function setVariable(
         throw new Error("NF set to negative value");
       } else if (newNF < ctx.NF) {
         ctx.fields = ctx.fields.slice(0, newNF);
-        rebuildLine(ctx);
-      } else if (!(newNF <= ctx.NF)) {
-        // Also taken when the current NF is NaN
+      } else {
         ensureFieldCount(ctx, newNF);
-        rebuildLine(ctx);
       }
+      // Also when NF stays the same: NF=NF is a way to apply OFS
+      rebuildLine(ctx);
       ctx.NF = newNF;
       return;
     }

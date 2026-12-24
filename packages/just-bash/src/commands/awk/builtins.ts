@@ -11,12 +11,14 @@ import { ExecutionLimitError } from "../../interpreter/errors.js";
 import { createUserRegex, type UserRegex } from "../../regex/index.js";
 import type { AwkExpr } from "./ast.js";
 import type { AwkRuntimeContext } from "./interpreter/context.js";
-import {
-  ensureFieldCount,
-  rebuildLine,
-  splitFields,
-} from "./interpreter/fields.js";
+import { getField, setField } from "./interpreter/fields.js";
 import type { AwkValue } from "./interpreter/types.js";
+import {
+  getArrayElement,
+  getVariable,
+  setArrayElement,
+  setVariable,
+} from "./interpreter/variables.js";
 
 /**
  * Interface for evaluating expressions (passed from interpreter)
@@ -102,68 +104,48 @@ async function extractPatternArg(
   if (arg.type === "regex") {
     return arg.pattern;
   }
-  let pattern = toAwkString(await evaluator.evalExpr(arg));
-  if (pattern.startsWith("/") && pattern.endsWith("/")) {
-    pattern = pattern.slice(1, -1);
-  }
-  return pattern;
+  return toAwkString(await evaluator.evalExpr(arg));
 }
 
-/**
- * Resolve a target variable name from a sub/gsub third argument.
- * Returns the variable name (e.g., "myvar", "$0", "$1").
- */
-async function resolveTargetName(
-  targetExpr: AwkExpr | undefined,
-  evaluator: AwkEvaluator,
-): Promise<string> {
-  if (!targetExpr) return "$0";
-  if (targetExpr.type === "variable") {
-    return targetExpr.name;
-  }
-  if (targetExpr.type === "field") {
-    const idx = Math.floor(
-      toNumber(await evaluator.evalExpr(targetExpr.index)),
-    );
-    return `$${idx}`;
-  }
-  return "$0";
+/** What sub and gsub change: a variable, a field, an array element or $0. */
+interface SubTarget {
+  value: AwkValue;
+  assign: (value: string) => void;
 }
 
-/**
- * Get the current value of a target variable.
- */
-function getTargetValue(targetName: string, ctx: AwkRuntimeContext): string {
-  if (targetName === "$0") {
-    return ctx.line;
-  }
-  if (targetName.startsWith("$")) {
-    const idx = Number(targetName.slice(1)) - 1;
-    return ctx.fields[idx] || "";
-  }
-  return toAwkString(ctx.vars[targetName] ?? "");
-}
-
-/**
- * Apply a new value to a target variable, updating $0 and fields as needed.
- */
-function applyTargetValue(
-  targetName: string,
-  newValue: string,
+async function resolveSubTarget(
+  target: AwkExpr | undefined,
   ctx: AwkRuntimeContext,
-): void {
-  if (targetName === "$0") {
-    ctx.line = newValue;
-    ctx.fields = splitFields(ctx, newValue);
-    ctx.NF = ctx.fields.length;
-  } else if (targetName.startsWith("$")) {
-    const idx = Number(targetName.slice(1)) - 1;
-    ensureFieldCount(ctx, idx + 1);
-    ctx.fields[idx] = newValue;
-    ctx.NF = ctx.fields.length;
-    rebuildLine(ctx);
-  } else {
-    ctx.vars[targetName] = newValue;
+  evaluator: AwkEvaluator,
+): Promise<SubTarget> {
+  if (!target) {
+    return { value: ctx.line, assign: (value) => setField(ctx, 0, value) };
+  }
+  switch (target.type) {
+    case "variable":
+      return {
+        value: getVariable(ctx, target.name),
+        assign: (value) => setVariable(ctx, target.name, value),
+      };
+    case "field": {
+      const index = Math.floor(
+        toNumber(await evaluator.evalExpr(target.index)),
+      );
+      return {
+        value: getField(ctx, index),
+        assign: (value) => setField(ctx, index, value),
+      };
+    }
+    case "array_access": {
+      const key = toAwkString(await evaluator.evalExpr(target.key));
+      return {
+        value: getArrayElement(ctx, target.array, key),
+        assign: (value) => setArrayElement(ctx, target.array, key, value),
+      };
+    }
+    default:
+      // The changed text of any other expression has nowhere to go
+      return { value: await evaluator.evalExpr(target), assign: () => {} };
   }
 }
 
@@ -261,65 +243,42 @@ async function awkSplit(
   return parts.length;
 }
 
-async function awkSub(
+async function substitute(
   args: AwkExpr[],
   ctx: AwkRuntimeContext,
   evaluator: AwkEvaluator,
+  shouldReplace: (matchNumber: number) => boolean,
 ): Promise<number> {
   if (args.length < 2) return 0;
 
   const pattern = await extractPatternArg(args[0], evaluator);
   const replacement = toAwkString(await evaluator.evalExpr(args[1]));
-  const targetName = await resolveTargetName(args[2], evaluator);
-  const target = getTargetValue(targetName, ctx);
+  const target = await resolveSubTarget(args[2], ctx, evaluator);
 
   try {
     const regex = createUserRegex(pattern, "g");
-    const replaced = boundedRegexReplace(
-      target,
+    const { value, replacements } = boundedRegexReplace(
+      toAwkString(target.value),
       regex,
-      (matchNumber) => matchNumber === 1,
+      shouldReplace,
       (match) =>
         createSubReplacement(replacement, match[0], awkStringLimit(ctx)),
       awkStringLimit(ctx),
     );
-    applyTargetValue(targetName, replaced.value, ctx);
-    return replaced.replacements;
+    // Assigning a field rebuilds $0, so only do it when the field changed
+    if (replacements > 0) target.assign(value);
+    return replacements;
   } catch (error) {
     rethrowFatalExecutionError(error);
     return 0;
   }
 }
 
-async function awkGsub(
-  args: AwkExpr[],
-  ctx: AwkRuntimeContext,
-  evaluator: AwkEvaluator,
-): Promise<number> {
-  if (args.length < 2) return 0;
+const awkSub: AwkBuiltinFn = (args, ctx, evaluator) =>
+  substitute(args, ctx, evaluator, (matchNumber) => matchNumber === 1);
 
-  const pattern = await extractPatternArg(args[0], evaluator);
-  const replacement = toAwkString(await evaluator.evalExpr(args[1]));
-  const targetName = await resolveTargetName(args[2], evaluator);
-  const target = getTargetValue(targetName, ctx);
-
-  try {
-    const regex = createUserRegex(pattern, "g");
-    const replaced = boundedRegexReplace(
-      target,
-      regex,
-      () => true,
-      (match) =>
-        createSubReplacement(replacement, match[0], awkStringLimit(ctx)),
-      awkStringLimit(ctx),
-    );
-    applyTargetValue(targetName, replaced.value, ctx);
-    return replaced.replacements;
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    return 0;
-  }
-}
+const awkGsub: AwkBuiltinFn = (args, ctx, evaluator) =>
+  substitute(args, ctx, evaluator, () => true);
 
 function createSubReplacement(
   replacement: string,

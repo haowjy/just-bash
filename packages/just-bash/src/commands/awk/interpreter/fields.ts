@@ -17,7 +17,7 @@ import type { AwkValue } from "./types.js";
  * Stops one field past maxArrayElements so oversized records are rejected
  * without materializing every field.
  */
-export function splitFields(ctx: AwkRuntimeContext, line: string): string[] {
+function splitFields(ctx: AwkRuntimeContext, line: string): string[] {
   // Empty line always has 0 fields in AWK
   if (line === "") {
     return [];

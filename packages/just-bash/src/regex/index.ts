@@ -16,7 +16,6 @@
  */
 
 export {
-  ConstantRegex,
   createUserRegex,
   DEFAULT_MAX_REGEX_PATTERN_LENGTH,
   type RegexLike,

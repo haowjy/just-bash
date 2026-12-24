@@ -23,6 +23,8 @@ import type {
 import { awkBuiltins } from "../builtins.js";
 import type { AwkRuntimeContext } from "./context.js";
 import { getField, setCurrentLine, setField } from "./fields.js";
+import { flushOutputFiles } from "./output.js";
+import { createRecordReader, readRecord } from "./records.js";
 import {
   isTruthy,
   looksLikeNumber,
@@ -710,27 +712,29 @@ async function evalGetline(
   }
 
   // Plain getline - read from current input
-  if (!ctx.lines || ctx.lineIndex === undefined) {
-    return -1;
-  }
-
-  const nextLineIndex = ctx.lineIndex + 1;
-  if (nextLineIndex >= ctx.lines.length) {
-    return 0; // No more lines
-  }
-
-  const nextLine = ctx.lines[nextLineIndex];
-
-  if (variable) {
-    setVariable(ctx, variable, nextLine);
-  } else {
-    setCurrentLine(ctx, nextLine);
-  }
-
+  const { nextMainRecord } = ctx;
+  if (!nextMainRecord) return -1;
+  const record = await withDefenseContext(ctx, "getline main input", () =>
+    nextMainRecord(),
+  );
+  if (record === undefined) return 0;
+  assignGetline(ctx, variable, record);
   ctx.NR++;
-  ctx.lineIndex = nextLineIndex;
-
+  ctx.FNR++;
   return 1;
+}
+
+/** Put a record that getline read into its variable, or into $0. */
+function assignGetline(
+  ctx: AwkRuntimeContext,
+  variable: string | undefined,
+  record: string,
+): void {
+  if (variable) {
+    setVariable(ctx, variable, record);
+  } else {
+    setCurrentLine(ctx, record);
+  }
 }
 
 /**
@@ -757,20 +761,18 @@ async function evalGetlineFromCommand(
 
   let stream = ctx.getlineCommandStreams.get(cmd);
   if (!stream) {
-    // First time running this command
+    // First time running this command, which may read what was printed
     try {
+      await withDefenseContext(ctx, "getline command flush", () =>
+        flushOutputFiles(ctx),
+      );
       const result = await withDefenseContext(ctx, "getline command exec", () =>
         execFn(cmd),
       );
       // awk processes lines with regex / FS — decode bytes to UTF-8 so
       // `getline cmd |` from a piped command keeps multibyte fields whole.
       const output = decodeBytesToUtf8(unsafeBytesFromLatin1(result.stdout));
-      const lines = output.split("\n");
-      // Remove trailing empty line if output ends with newline
-      if (lines.length > 0 && lines[lines.length - 1] === "") {
-        lines.pop();
-      }
-      stream = { lines, index: -1 };
+      stream = createRecordReader(output);
       ctx.getlineCommandStreams.set(cmd, stream);
     } catch (e) {
       rethrowFatalExecutionError(e);
@@ -778,20 +780,9 @@ async function evalGetlineFromCommand(
     }
   }
 
-  // Get next line
-  const nextIndex = stream.index + 1;
-  if (nextIndex >= stream.lines.length) {
-    return 0; // EOF
-  }
-
-  const line = stream.lines[nextIndex];
-  stream.index = nextIndex;
-
-  if (variable) {
-    setVariable(ctx, variable, line);
-  } else {
-    setCurrentLine(ctx, line);
-  }
+  const record = readRecord(ctx, stream);
+  if (record === undefined) return 0; // EOF
+  assignGetline(ctx, variable, record);
 
   // Note: command pipe getline does NOT update NR
 
@@ -823,42 +814,28 @@ async function evalGetlineFromFile(
     return 0;
   }
 
-  const filePath = fs.resolvePath(ctx.cwd, filename);
-
-  let stream = ctx.getlineFileStreams.get(filePath);
+  let stream = ctx.getlineFileStreams.get(filename);
   if (!stream) {
-    // First time reading this file
+    // First time reading this file, which may be one that was printed to
+    const filePath = fs.resolvePath(ctx.cwd, filename);
     try {
+      await withDefenseContext(ctx, "getline file flush", () =>
+        flushOutputFiles(ctx),
+      );
       const content = await withDefenseContext(ctx, "getline file read", () =>
         fs.readFile(filePath),
       );
-      const lines = content.split("\n");
-      // Remove trailing empty line if file ends with newline
-      if (lines.length > 0 && lines[lines.length - 1] === "") {
-        lines.pop();
-      }
-      stream = { lines, index: -1 };
-      ctx.getlineFileStreams.set(filePath, stream);
+      stream = createRecordReader(content);
+      ctx.getlineFileStreams.set(filename, stream);
     } catch (e) {
       rethrowFatalExecutionError(e);
       return -1; // Error reading file
     }
   }
 
-  // Get next line
-  const nextIndex = stream.index + 1;
-  if (nextIndex >= stream.lines.length) {
-    return 0; // EOF
-  }
-
-  const line = stream.lines[nextIndex];
-  stream.index = nextIndex;
-
-  if (variable) {
-    setVariable(ctx, variable, line);
-  } else {
-    setCurrentLine(ctx, line);
-  }
+  const record = readRecord(ctx, stream);
+  if (record === undefined) return 0; // EOF
+  assignGetline(ctx, variable, record);
 
   // Note: getline from file does NOT update NR
 

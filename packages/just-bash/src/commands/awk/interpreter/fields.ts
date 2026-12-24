@@ -7,10 +7,45 @@
 import { utf8ByteLength } from "../../../encoding.js";
 import { rethrowFatalExecutionError } from "../../../fatal-execution-error.js";
 import { ExecutionLimitError } from "../../../interpreter/errors.js";
-import { ConstantRegex, createUserRegex } from "../../../regex/index.js";
+import { createUserRegex, type RegexLike } from "../../../regex/index.js";
 import type { AwkRuntimeContext } from "./context.js";
 import { toAwkString } from "./type-coercion.js";
 import type { AwkValue } from "./types.js";
+
+/**
+ * What a separator (FS, RS or the last argument of split) stands for: one
+ * character is itself, none is between all characters, and anything longer is a
+ * regex.
+ */
+export function parseSeparator(sep: string): string | RegexLike {
+  if (Array.from(sep).length <= 1) return sep;
+  try {
+    return createUserRegex(sep, "g");
+  } catch (error) {
+    rethrowFatalExecutionError(error);
+    return sep;
+  }
+}
+
+/** Split text as FS or split() does. An empty text has no fields. */
+export function splitText(
+  text: string,
+  sep: string | RegexLike,
+  limit?: number,
+): string[] {
+  if (text === "") return [];
+  if (typeof sep !== "string") return sep.split(text, limit);
+  if (sep === "") return Array.from(text).slice(0, limit);
+  if (sep !== " ") return text.split(sep, limit);
+
+  // One space stands for runs of blanks, also ignored at both ends
+  const isBlank = (ch: string) => ch === " " || ch === "\t" || ch === "\n";
+  let start = 0;
+  let end = text.length;
+  while (start < end && isBlank(text[start])) start++;
+  while (end > start && isBlank(text[end - 1])) end--;
+  return start === end ? [] : text.slice(start, end).split(/[ \t\n]+/, limit);
+}
 
 /**
  * Split a line into fields based on the field separator.
@@ -18,22 +53,11 @@ import type { AwkValue } from "./types.js";
  * without materializing every field.
  */
 export function splitFields(ctx: AwkRuntimeContext, line: string): string[] {
-  // Empty line always has 0 fields in AWK
-  if (line === "") {
-    return [];
-  }
   const max = ctx.maxArrayElements;
   // String.prototype.split treats its limit as a uint32, so leave huge or
   // unlimited maxima unbounded rather than letting them wrap
   const limit = max < 0xfffffffe ? max + 1 : undefined;
-  const fields =
-    ctx.FS === " "
-      ? // Default FS: split on runs of whitespace, skip leading/trailing
-        line
-          .trim()
-          .split(/\s+/, limit)
-          .filter(Boolean)
-      : ctx.fieldSep.split(line, limit);
+  const fields = splitText(line, ctx.fieldSep, limit);
   if (fields.length > max) {
     throw new ExecutionLimitError(
       `field count limit exceeded (${max})`,
@@ -141,18 +165,9 @@ export function setCurrentLine(ctx: AwkRuntimeContext, line: string): void {
 }
 
 /**
- * Update field separator and recompile regex.
+ * Update the field separator.
  */
 export function setFieldSeparator(ctx: AwkRuntimeContext, fs: string): void {
   ctx.FS = fs;
-  if (fs === " ") {
-    ctx.fieldSep = new ConstantRegex(/\s+/);
-  } else {
-    try {
-      ctx.fieldSep = createUserRegex(fs);
-    } catch (error) {
-      rethrowFatalExecutionError(error);
-      ctx.fieldSep = createUserRegex(fs.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    }
-  }
+  ctx.fieldSep = parseSeparator(fs);
 }

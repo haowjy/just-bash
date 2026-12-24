@@ -13,9 +13,12 @@ import type { AwkExpr } from "./ast.js";
 import type { AwkRuntimeContext } from "./interpreter/context.js";
 import {
   ensureFieldCount,
+  parseSeparator,
   rebuildLine,
   splitFields,
+  splitText,
 } from "./interpreter/fields.js";
+import { closeStream, flushOutputFiles } from "./interpreter/output.js";
 import type { AwkValue } from "./interpreter/types.js";
 
 /**
@@ -221,27 +224,19 @@ async function awkSplit(
   }
   const arrayName = arrayExpr.name;
 
-  let sep: string | UserRegex = ctx.FS;
+  let sep = ctx.fieldSep;
   if (args.length >= 3) {
     const sepExpr = args[2];
-    // Check if the separator is a regex literal
-    if (sepExpr.type === "regex") {
-      sep = createUserRegex(sepExpr.pattern);
-    } else {
-      const sepVal = toAwkString(await evaluator.evalExpr(sepExpr));
-      sep = sepVal === " " ? createUserRegex("\\s+") : sepVal;
-    }
-  } else if (ctx.FS === " ") {
-    sep = createUserRegex("\\s+");
+    sep =
+      sepExpr.type === "regex"
+        ? createUserRegex(sepExpr.pattern)
+        : parseSeparator(toAwkString(await evaluator.evalExpr(sepExpr)));
   }
 
   const previousCount = Object.keys(ctx.arrays[arrayName] ?? {}).length;
   const available =
     ctx.maxArrayElements - ctx.arrayElementCount + previousCount;
-  const parts =
-    typeof sep === "string"
-      ? str.split(sep, available + 1)
-      : sep.split(str, available + 1);
+  const parts = splitText(str, sep, available + 1);
   if (parts.length > available) {
     throw new ExecutionLimitError(
       `array element limit exceeded (${ctx.maxArrayElements})`,
@@ -595,6 +590,25 @@ async function awkSrand(
     args.length > 0 ? toNumber(await evaluator.evalExpr(args[0])) : Date.now();
   ctx.vars._srand_seed = seed;
   return seed;
+}
+
+// ─── Files ──────────────────────────────────────────────────────
+
+async function awkClose(
+  args: AwkExpr[],
+  ctx: AwkRuntimeContext,
+  evaluator: AwkEvaluator,
+): Promise<number> {
+  if (args.length === 0) return -1;
+  return closeStream(ctx, toAwkString(await evaluator.evalExpr(args[0])));
+}
+
+async function awkFflush(
+  _args: AwkExpr[],
+  ctx: AwkRuntimeContext,
+): Promise<number> {
+  await flushOutputFiles(ctx);
+  return 0;
 }
 
 // ─── Unsupported Functions ──────────────────────────────────────
@@ -1042,10 +1056,8 @@ export const awkBuiltins: Map<string, AwkBuiltinFn> = new Map([
       "shell execution not allowed in sandboxed environment",
     ),
   ],
-  // close() and fflush() are no-ops in our environment (no real file handles)
-  // Return 0 for success to allow programs that use them to work
-  ["close", () => 0],
-  ["fflush", () => 0],
+  ["close", awkClose],
+  ["fflush", awkFflush],
 
   // Unimplemented functions
   ["systime", unimplemented("systime")],

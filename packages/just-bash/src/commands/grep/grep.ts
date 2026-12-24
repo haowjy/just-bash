@@ -8,24 +8,19 @@ import type {
   RuntimeCommandContext,
 } from "../../types.js";
 import { matchGlob } from "../../utils/glob.js";
-import { showHelp, unknownOption } from "../help.js";
+import { showHelp } from "../help.js";
 import {
   buildRegex,
   type RegexMode,
+  type SearchResult,
   searchContent,
 } from "../search-engine/index.js";
+import { type GrepOptions, parseGrepOptions } from "./options.js";
 
-/**
- * The name GNU grep prints for the `-` operand. It appears wherever a real
- * file name would: the multi-file `file:line` prefix, `-l`/`-L` listings and
- * `-c` counts.
- */
-const STDIN_FILENAME = "(standard input)";
-
-/** File entry with optional type info from glob expansion */
 interface FileEntry {
   path: string;
-  isFile?: boolean; // undefined means we need to stat
+  /** Unset when it is not known: the file may be a directory or be missing */
+  isFile?: boolean;
   /** True for the `-` operand, which names standard input instead of a file. */
   isStdin?: boolean;
   /**
@@ -151,15 +146,18 @@ const grepHelp = {
     "-c, --count              print only a count of matching lines",
     "-l, --files-with-matches print only names of files with matches",
     "-L, --files-without-match print names of files with no matches",
+    "-Z, --null               end the names of -l and -L with a NUL",
     "-m NUM, --max-count=NUM  stop after NUM matches",
     "-n, --line-number        print line number with output lines",
+    "-H, --with-filename      print the file name prefix on output",
     "-h, --no-filename        suppress the file name prefix on output",
+    "-s, --no-messages        suppress error messages about files",
     "-o, --only-matching      show only nonempty parts of lines that match",
     "-q, --quiet, --silent    suppress all normal output",
     "-r, -R, --recursive      search directories recursively",
     "-A NUM                   print NUM lines of trailing context",
     "-B NUM                   print NUM lines of leading context",
-    "-C NUM                   print NUM lines of context",
+    "-C NUM, -NUM             print NUM lines of context",
     "-e PATTERN               use PATTERN for matching",
     "-f FILE, --file=FILE     obtain patterns from FILE, one per line",
     "    --include=GLOB       search only files matching GLOB",
@@ -176,196 +174,31 @@ export const grepCommand: RuntimeCommand = {
     args: string[],
     ctx: RuntimeCommandContext,
   ): Promise<ExecResult> {
-    let ignoreCase = false;
-    let showLineNumbers = false;
-    let invertMatch = false;
-    let countOnly = false;
-    let filesWithMatches = false;
-    let filesWithoutMatch = false;
-    let recursive = false;
-    let wholeWord = false;
-    let lineRegexp = false;
-    let extendedRegex = false;
-    let perlRegex = false;
-    let fixedStrings = false;
-    let onlyMatching = false;
-    let noFilename = false;
-    let quietMode = false;
-    let maxCount = 0; // 0 means unlimited
-    let beforeContext = 0;
-    let afterContext = 0;
-    const includePatterns: string[] = [];
-    const excludePatterns: string[] = [];
-    const excludeDirPatterns: string[] = [];
-    let patterns: string[] = [];
-    /** Paths given to -f/--file, in argument order. "-" means stdin. */
-    const patternFiles: string[] = [];
-    const operands: string[] = [];
-    let parseOptions = true;
-
-    // Parse arguments
-    for (let i = 0; i < args.length; i++) {
-      const arg = args[i];
-
-      if (parseOptions && arg === "--") {
-        parseOptions = false;
-        continue;
-      }
-
-      if (parseOptions && arg === "--help") {
-        return showHelp(grepHelp);
-      }
-
-      if (parseOptions && arg.startsWith("-") && arg !== "-") {
-        if (arg === "-e" && i + 1 < args.length) {
-          patterns.push(args[++i]);
-          continue;
-        }
-
-        // Handle --file=FILE (can be specified multiple times)
-        if (arg.startsWith("--file=")) {
-          patternFiles.push(arg.slice("--file=".length));
-          continue;
-        }
-
-        // Handle --include=pattern (can be specified multiple times)
-        if (arg.startsWith("--include=")) {
-          includePatterns.push(arg.slice("--include=".length));
-          continue;
-        }
-
-        // Handle --exclude=pattern (can be specified multiple times)
-        if (arg.startsWith("--exclude=")) {
-          excludePatterns.push(arg.slice("--exclude=".length));
-          continue;
-        }
-
-        // Handle --exclude-dir=pattern (can be specified multiple times)
-        if (arg.startsWith("--exclude-dir=")) {
-          excludeDirPatterns.push(arg.slice("--exclude-dir=".length));
-          continue;
-        }
-
-        // Handle --max-count=N
-        if (arg.startsWith("--max-count=")) {
-          maxCount = parseInt(arg.slice("--max-count=".length), 10);
-          continue;
-        }
-
-        // Handle -m N or -mN
-        const maxCountMatch = arg.match(/^-m(\d+)$/);
-        if (maxCountMatch) {
-          maxCount = parseInt(maxCountMatch[1], 10);
-          continue;
-        }
-        if (arg === "-m" && i + 1 < args.length) {
-          maxCount = parseInt(args[++i], 10);
-          continue;
-        }
-
-        // Handle -A, -B, -C with numbers
-        const contextMatch = arg.match(/^-([ABC])(\d+)$/);
-        if (contextMatch) {
-          const num = parseInt(contextMatch[2], 10);
-          if (contextMatch[1] === "A") afterContext = num;
-          else if (contextMatch[1] === "B") beforeContext = num;
-          else if (contextMatch[1] === "C") {
-            beforeContext = num;
-            afterContext = num;
-          }
-          continue;
-        }
-
-        // Handle -A n, -B n, -C n
-        if (
-          (arg === "-A" || arg === "-B" || arg === "-C") &&
-          i + 1 < args.length
-        ) {
-          const num = parseInt(args[++i], 10);
-          if (arg === "-A") afterContext = num;
-          else if (arg === "-B") beforeContext = num;
-          else {
-            beforeContext = num;
-            afterContext = num;
-          }
-          continue;
-        }
-
-        const flags = arg.startsWith("--") ? [arg] : arg.slice(1).split("");
-
-        for (let f = 0; f < flags.length; f++) {
-          const flag = flags[f];
-          if (flag === "f" || flag === "--file") {
-            // `-fFILE` and `-vxfFILE` attach the value to the same argument;
-            // `-f FILE`, `-vxf FILE` and `--file FILE` take the next one.
-            const attached = flag === "f" ? flags.slice(f + 1).join("") : "";
-            if (attached.length > 0) {
-              patternFiles.push(attached);
-            } else if (i + 1 < args.length) {
-              patternFiles.push(args[++i]);
-            } else {
-              return {
-                stdout: "",
-                stderr:
-                  flag === "f"
-                    ? "grep: option requires an argument -- 'f'\n"
-                    : "grep: option '--file' requires an argument\n",
-                exitCode: 2,
-              };
-            }
-            break;
-          }
-          if (flag === "i" || flag === "--ignore-case") ignoreCase = true;
-          else if (flag === "n" || flag === "--line-number")
-            showLineNumbers = true;
-          else if (flag === "v" || flag === "--invert-match")
-            invertMatch = true;
-          else if (flag === "c" || flag === "--count") countOnly = true;
-          else if (flag === "l" || flag === "--files-with-matches")
-            filesWithMatches = true;
-          else if (flag === "L" || flag === "--files-without-match")
-            filesWithoutMatch = true;
-          else if (flag === "r" || flag === "R" || flag === "--recursive")
-            recursive = true;
-          else if (flag === "w" || flag === "--word-regexp") wholeWord = true;
-          else if (flag === "x" || flag === "--line-regexp") lineRegexp = true;
-          else if (flag === "E" || flag === "--extended-regexp")
-            extendedRegex = true;
-          else if (flag === "P" || flag === "--perl-regexp") perlRegex = true;
-          else if (flag === "F" || flag === "--fixed-strings")
-            fixedStrings = true;
-          else if (flag === "o" || flag === "--only-matching")
-            onlyMatching = true;
-          else if (flag === "h" || flag === "--no-filename") noFilename = true;
-          else if (flag === "q" || flag === "--quiet" || flag === "--silent")
-            quietMode = true;
-          else if (flag.startsWith("--")) {
-            return unknownOption("grep", flag);
-          } else if (flag.length === 1) {
-            return unknownOption("grep", `-${flag}`);
-          }
-        }
-      } else {
-        operands.push(arg);
-      }
-    }
-
-    // The first operand is the pattern only when no -e/-f pattern was given.
-    if (patterns.length === 0 && patternFiles.length === 0) {
-      const positionalPattern = operands.shift();
-      if (positionalPattern === undefined) {
-        return {
-          stdout: "",
-          stderr: "grep: missing pattern\n",
-          exitCode: 2,
-        };
-      }
-      patterns.push(positionalPattern);
-    }
+    const parsed = parseGrepOptions(args);
+    if (parsed === "help") return showHelp(grepHelp);
+    if ("error" in parsed) return parsed.error;
+    const { options } = parsed;
+    const {
+      mode: regexMode,
+      patternFiles,
+      operands,
+      invertMatch,
+      countOnly,
+      filesWithMatches,
+      filesWithoutMatch,
+      quiet,
+      noMessages,
+      label,
+      maxCount,
+      beforeContext,
+      afterContext,
+      groupSeparator,
+    } = options;
+    const recursive = options.directories === "recurse";
 
     // A pattern operand can hold several newline-separated patterns, so expand
     // every collected operand once before the -f files are appended.
-    patterns = patterns.flatMap(splitPatternOperand);
+    const patterns = options.patterns.flatMap(splitPatternOperand);
 
     // Collect patterns: -e/positional first, then each -f file in order.
     // All of them OR-combine, exactly like GNU grep.
@@ -426,16 +259,8 @@ export const grepCommand: RuntimeCommand = {
     if (patterns.length === 0 && !invertMatch && !filesWithoutMatch) {
       return { stdout: "", stderr: "", exitCode: 1 };
     }
-    const files = operands;
+    if (maxCount === 0) return { stdout: "", stderr: "", exitCode: 1 };
 
-    // Build regex using shared search-engine
-    const regexMode: RegexMode = fixedStrings
-      ? "fixed"
-      : extendedRegex
-        ? "extended"
-        : perlRegex
-          ? "perl"
-          : "basic";
     // GNU's PCRE backend cannot express an alternation of independent
     // patterns, so it refuses more than one under -P. Duplicates are folded
     // first, matching GNU: `-P -e apple -e apple` is accepted.
@@ -478,9 +303,9 @@ export const grepCommand: RuntimeCommand = {
     try {
       const regexResult = buildRegex(combined.pattern, {
         mode: combined.mode,
-        ignoreCase,
-        wholeWord,
-        lineRegexp,
+        ignoreCase: options.ignoreCase,
+        wholeWord: options.wholeWord,
+        lineRegexp: options.lineRegexp,
       });
       regex = regexResult.regex;
       kResetGroup = regexResult.kResetGroup;
@@ -494,20 +319,18 @@ export const grepCommand: RuntimeCommand = {
       };
     }
 
-    // If no files and stdin is provided (including empty string), read from
-    // stdin. grep runs regex over text — decode bytes to UTF-8 so multibyte
-    // codepoints match `.` / character classes correctly.
-    if (files.length === 0 && ctx.stdin !== undefined) {
-      const input = stdinUsedForPatterns ? "" : decodeBytesToUtf8(ctx.stdin);
-      const result = searchContent(input, regex, {
+    const search = (content: string, filename: string): SearchResult =>
+      searchContent(content, regex, {
         invertMatch,
-        showLineNumbers,
+        showLineNumbers: options.showLineNumbers,
         countOnly,
-        filename: "",
-        onlyMatching,
-        skipEmptyOnlyMatching: true,
+        filename,
+        // -c counts lines, also with -o
+        onlyMatching: options.onlyMatching && !countOnly,
+        gnuOnlyMatching: true,
         beforeContext,
         afterContext,
+        contextSeparator: groupSeparator,
         maxCount,
         matchBeyondMaxCount: false,
         kResetGroup,
@@ -516,128 +339,57 @@ export const grepCommand: RuntimeCommand = {
         maxMatches: ctx.limits.maxArrayElements,
         signal: ctx.signal,
       });
-      if (quietMode) {
-        return { stdout: "", stderr: "", exitCode: result.matched ? 0 : 1 };
-      }
-      // grep emits text; the pipeline handles encoding.
-      return {
-        stdout: result.output,
-        stderr: "",
-        exitCode: result.matched ? 0 : 1,
-      };
-    }
 
-    if (files.length === 0) {
-      return {
-        stdout: "",
-        stderr: "grep: no input files\n",
-        exitCode: 2,
-      };
-    }
-
-    let stdout = "";
-    let stderr = "";
-    let anyMatch = false;
-    let anyError = false;
-
-    // Collect all files to search (expand globs first)
-    // FileEntry includes type info when available to skip stat calls
     const filesToSearch: FileEntry[] = [];
-    const traversalBudget: GrepTraversalBudget = {
+    const budget: GrepTraversalBudget = {
       operations: 0,
       results: 0,
       maxOperations: ctx.limits.maxGlobOperations,
       maxResults: ctx.limits.maxArrayElements,
     };
-    const appendFiles = (entries: FileEntry[]): void => {
-      if (entries.length > traversalBudget.maxResults - filesToSearch.length) {
-        throw new ExecutionLimitError(
-          `grep: array element limit exceeded (${traversalBudget.maxResults})`,
-          "array_elements",
-        );
-      }
-      filesToSearch.push(...entries);
-    };
-    /**
-     * True once a `-` operand has claimed stdin. stdin is a stream, so only the
-     * first reader sees its contents.
-     */
-    let stdinConsumed = false;
-    /**
-     * True once a real path is queued. GNU only forces the file-name prefix
-     * under -r when recursion can actually descend into a directory, and `-` is
-     * never a directory: `grep -r pat -` prints bare lines.
-     */
-    let hasFileTarget = false;
-    for (const file of files) {
-      if (file === "-") {
-        // GNU treats `-` as an operand naming standard input. It bypasses glob
-        // expansion, recursion and --include/--exclude entirely: those all
-        // filter on a file name, and stdin has none.
-        if (filesToSearch.length >= traversalBudget.maxResults) {
-          throw new ExecutionLimitError(
-            `grep: array element limit exceeded (${traversalBudget.maxResults})`,
-            "array_elements",
-          );
-        }
+    const roots = operands.length > 0 ? operands : [recursive ? "" : "-"];
+    // stdin is a stream, so only the first reader sees its contents
+    let stdinConsumed = stdinUsedForPatterns;
+    let searchesDirectory = false;
+    for (const root of roots) {
+      if (root === "-") {
+        // `-` names standard input. Recursion, --include and --exclude filter
+        // on a file name, and stdin has none.
+        addTraversalResult(budget);
         filesToSearch.push({
-          path: STDIN_FILENAME,
+          path: label,
           isFile: true,
           isStdin: true,
           stdinAtEof: stdinConsumed,
         });
         stdinConsumed = true;
-        continue;
-      }
-      hasFileTarget = true;
-      // Check if this is a glob pattern
-      if (file.includes("*") || file.includes("?") || file.includes("[")) {
-        const expanded = await expandGlobPatternWithTypes(
-          file,
-          ctx,
-          traversalBudget,
-        );
-        if (recursive) {
-          for (const f of expanded) {
-            const recursiveExpanded = await expandRecursiveWithTypes(
-              f.path,
-              ctx,
-              includePatterns,
-              excludePatterns,
-              excludeDirPatterns,
-              f.isFile,
-              traversalBudget,
-            );
-            appendFiles(recursiveExpanded);
-          }
-        } else {
-          appendFiles(expanded);
-        }
       } else if (recursive) {
-        const expanded = await expandRecursiveWithTypes(
-          file,
+        const entry = await collectFiles(
+          { path: root },
           ctx,
-          includePatterns,
-          excludePatterns,
-          excludeDirPatterns,
-          undefined,
-          traversalBudget,
+          options,
+          budget,
+          filesToSearch,
         );
-        appendFiles(expanded);
-      } else {
-        if (filesToSearch.length >= traversalBudget.maxResults) {
-          throw new ExecutionLimitError(
-            `grep: array element limit exceeded (${traversalBudget.maxResults})`,
-            "array_elements",
-          );
-        }
-        filesToSearch.push({ path: file });
+        if (entry === "directory") searchesDirectory = true;
+      } else if (isSelected(root, options)) {
+        addTraversalResult(budget);
+        filesToSearch.push({ path: root });
       }
     }
 
-    // Determine if we should show filename (after glob expansion)
     const showFilename =
-      (filesToSearch.length > 1 || (recursive && hasFileTarget)) && !noFilename;
+      options.showFilename ?? (roots.length > 1 || searchesDirectory);
+    const nameEnd = options.nullAfterName ? "\0" : "\n";
+    const separatesFiles =
+      (beforeContext > 0 || afterContext > 0) &&
+      !countOnly &&
+      groupSeparator !== null;
+
+    let stdout = "";
+    let stderr = "";
+    let anyMatch = false;
+    let anyError = false;
 
     // Process files in parallel batches for better performance
     const BATCH_SIZE = 50;
@@ -648,30 +400,6 @@ export const grepCommand: RuntimeCommand = {
       const results = await Promise.all(
         batch.map(async (fileEntry) => {
           const file = fileEntry.path;
-          const basename = file.split("/").pop() || file;
-
-          // Check exclude patterns for non-recursive case
-          if (excludePatterns.length > 0 && !recursive && !fileEntry.isStdin) {
-            if (
-              excludePatterns.some((p) =>
-                matchGlob(basename, p, { stripQuotes: true }),
-              )
-            ) {
-              return null;
-            }
-          }
-
-          // Check include patterns for non-recursive case
-          if (includePatterns.length > 0 && !recursive && !fileEntry.isStdin) {
-            if (
-              !includePatterns.some((p) =>
-                matchGlob(basename, p, { stripQuotes: true }),
-              )
-            ) {
-              return null;
-            }
-          }
-
           try {
             let content: string;
             if (fileEntry.isStdin) {
@@ -684,23 +412,13 @@ export const grepCommand: RuntimeCommand = {
                   : decodeBytesToUtf8(ctx.stdin);
             } else {
               const filePath = ctx.fs.resolvePath(ctx.cwd, file);
-
-              // Skip stat if we already know it's a file from glob expansion
-              let isDirectory = false;
-              if (fileEntry.isFile === undefined) {
+              if (!fileEntry.isFile) {
                 const stat = await ctx.fs.stat(filePath);
-                isDirectory = stat.isDirectory;
-              } else {
-                isDirectory = !fileEntry.isFile;
-              }
-
-              if (isDirectory) {
-                if (!recursive) {
+                if (stat.isDirectory) {
+                  if (options.directories === "skip") return null;
                   return { error: `grep: ${file}: Is a directory\n` };
                 }
-                return null;
               }
-
               content = await ctx.fs.readFile(filePath);
             }
 
@@ -711,43 +429,20 @@ export const grepCommand: RuntimeCommand = {
                 ? content.toLowerCase()
                 : content;
               if (!preFilter.needles.some((n) => haystack.includes(n))) {
-                if (countOnly) {
-                  const countStr = showFilename ? `${file}:0` : "0";
-                  return {
-                    file,
-                    result: {
-                      output: `${countStr}\n`,
-                      matched: false,
-                      matchCount: 0,
-                    },
-                  };
-                }
+                const count = showFilename ? `${file}:0\n` : "0\n";
                 return {
                   file,
-                  result: { output: "", matched: false, matchCount: 0 },
+                  output: countOnly ? count : "",
+                  matched: false,
                 };
               }
             }
 
-            const result = searchContent(content, regex, {
-              invertMatch,
-              showLineNumbers,
-              countOnly,
-              filename: showFilename ? file : "",
-              onlyMatching,
-              skipEmptyOnlyMatching: true,
-              beforeContext,
-              afterContext,
-              maxCount,
-              matchBeyondMaxCount: false,
-              kResetGroup,
-              preFilter,
-              maxWork: getMatcherWorkLimit(ctx),
-              maxMatches: ctx.limits.maxArrayElements,
-              signal: ctx.signal,
-            });
-
-            return { file, result };
+            const { output, matched } = search(
+              content,
+              showFilename ? file : "",
+            );
+            return { file, output, matched };
           } catch (error) {
             rethrowFatalExecutionError(error);
             return { error: `grep: ${file}: No such file or directory\n` };
@@ -756,38 +451,29 @@ export const grepCommand: RuntimeCommand = {
       );
 
       // Process results from batch
-      for (const res of results) {
-        if (res === null) continue;
-
-        if ("error" in res && res.error) {
-          stderr += res.error;
-          if (!res.error.includes("Is a directory")) {
-            anyError = true;
-          }
+      for (const result of results) {
+        if (result === null) continue;
+        if (result.error !== undefined) {
+          if (!noMessages) stderr += result.error;
+          anyError = true;
           continue;
         }
 
-        if (!("file" in res) || !res.result) continue;
-
-        const { file, result } = res;
-        if (result.matched) {
+        const { file, output, matched } = result;
+        if (matched) {
           anyMatch = true;
-          if (quietMode) {
-            // In quiet mode, exit immediately on first match
-            return { stdout: "", stderr: "", exitCode: 0 };
-          }
-          if (filesWithMatches) {
-            stdout += `${file}\n`;
-          } else if (!filesWithoutMatch) {
-            stdout += result.output;
+          // The first match decides, also after an error
+          if (quiet) return { stdout: "", stderr, exitCode: 0 };
+        }
+        if (filesWithMatches || filesWithoutMatch) {
+          if (matched ? filesWithMatches : filesWithoutMatch) {
+            stdout += file + nameEnd;
           }
         } else {
-          // No match in this file
-          if (filesWithoutMatch) {
-            stdout += `${file}\n`;
-          } else if (countOnly && !filesWithMatches) {
-            stdout += result.output;
+          if (separatesFiles && stdout !== "" && output !== "") {
+            stdout += `${groupSeparator}\n`;
           }
+          stdout += output;
         }
       }
     }
@@ -801,296 +487,89 @@ export const grepCommand: RuntimeCommand = {
     // 3.12 and BSD grep 2.6.0-FreeBSD; note that ripgrep 15.1.0's
     // --files-without-match really does invert this, which is why
     // src/commands/rg/rg-search.ts keeps the opposite rule on purpose.
-    let exitCode: number;
-    if (anyError) {
-      exitCode = 2;
-    } else {
-      exitCode = anyMatch ? 0 : 1;
-    }
-
-    if (quietMode) {
-      return { stdout: "", stderr: "", exitCode };
-    }
-
-    return {
-      stdout,
-      stderr,
-      exitCode,
-    };
+    const exitCode = anyError ? 2 : anyMatch ? 0 : 1;
+    // grep emits text; the pipeline handles encoding.
+    return { stdout: quiet ? "" : stdout, stderr, exitCode };
   },
 };
 
 /** Safety limit to prevent stack overflow on deeply nested directories */
 const MAX_GREP_DEPTH = 256;
 
-async function expandRecursiveGlob(
-  baseDir: string,
-  afterGlob: string,
-  ctx: RuntimeCommandContext,
-  result: string[],
-  budget: GrepTraversalBudget,
-  depth = 0,
-): Promise<void> {
-  if (depth >= MAX_GREP_DEPTH) return;
-  const fullBasePath = ctx.fs.resolvePath(ctx.cwd, baseDir);
-
-  try {
-    useTraversalOperation(budget);
-    const stat = await ctx.fs.stat(fullBasePath);
-
-    if (!stat.isDirectory) {
-      // Check if the file matches afterGlob pattern
-      const filename = baseDir.split("/").pop() || "";
-      if (afterGlob) {
-        const pattern = afterGlob.replace(/^\//, "");
-        if (matchGlob(filename, pattern, { stripQuotes: true })) {
-          addTraversalResult(budget);
-          result.push(baseDir);
-        }
-      }
-      return;
-    }
-
-    // Check files in current directory
-    useTraversalOperation(budget);
-    const entries = await ctx.fs.readdir(fullBasePath);
-    for (const entry of entries) {
-      const entryPath = baseDir === "." ? entry : `${baseDir}/${entry}`;
-      const fullEntryPath = ctx.fs.resolvePath(ctx.cwd, entryPath);
-      useTraversalOperation(budget);
-      const entryStat = await ctx.fs.stat(fullEntryPath);
-
-      if (entryStat.isDirectory) {
-        // Recurse into directory
-        await expandRecursiveGlob(
-          entryPath,
-          afterGlob,
-          ctx,
-          result,
-          budget,
-          depth + 1,
-        );
-      } else if (afterGlob) {
-        // Check if file matches afterGlob pattern
-        const pattern = afterGlob.replace(/^\//, "");
-        if (matchGlob(entry, pattern, { stripQuotes: true })) {
-          addTraversalResult(budget);
-          result.push(entryPath);
-        }
-      }
-    }
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    // Ignore errors
-  }
+/** Whether --include and --exclude let grep search a file. */
+function isSelected(path: string, options: GrepOptions): boolean {
+  const basename = path.split("/").pop() || path;
+  const matches = (glob: string): boolean =>
+    matchGlob(basename, glob, { stripQuotes: true });
+  if (options.exclude.some(matches)) return false;
+  return options.include.length === 0 || options.include.some(matches);
 }
 
 /**
- * Optimized glob expansion that returns FileEntry with type info
- * Uses readdirWithFileTypes when available to avoid stat calls
+ * Add a file, or the files below a directory, to `result`. The path "" is the
+ * working directory, whose files are named without a prefix.
  */
-async function expandGlobPatternWithTypes(
-  pattern: string,
+async function collectFiles(
+  { path, isFile }: FileEntry,
   ctx: RuntimeCommandContext,
+  options: GrepOptions,
   budget: GrepTraversalBudget,
-): Promise<FileEntry[]> {
-  const result: FileEntry[] = [];
-
-  // Find the directory part and the glob part
-  const lastSlash = pattern.lastIndexOf("/");
-  let dirPath: string;
-  let globPart: string;
-
-  if (lastSlash === -1) {
-    dirPath = ctx.cwd;
-    globPart = pattern;
-  } else {
-    dirPath = pattern.slice(0, lastSlash) || "/";
-    globPart = pattern.slice(lastSlash + 1);
-  }
-
-  // Handle ** (recursive glob) - fall back to old method
-  if (pattern.includes("**")) {
-    const oldResult: string[] = [];
-    const parts = pattern.split("**");
-    const baseDir = parts[0].replace(/\/$/, "") || ".";
-    const afterGlob = parts[1] || "";
-    await expandRecursiveGlob(baseDir, afterGlob, ctx, oldResult, budget);
-    return oldResult.map((p) => ({ path: p }));
-  }
-
-  // Resolve the directory path
-  const fullDirPath = ctx.fs.resolvePath(ctx.cwd, dirPath);
-
-  try {
-    // Use readdirWithFileTypes if available for better performance
-    if (ctx.fs.readdirWithFileTypes) {
-      useTraversalOperation(budget);
-      const entries = await ctx.fs.readdirWithFileTypes(fullDirPath);
-      for (const entry of entries) {
-        useTraversalOperation(budget);
-        if (matchGlob(entry.name, globPart, { stripQuotes: true })) {
-          const fullPath =
-            lastSlash === -1 ? entry.name : `${dirPath}/${entry.name}`;
-          addTraversalResult(budget);
-          result.push({
-            path: fullPath,
-            isFile: entry.isFile,
-          });
-        }
-      }
-    } else {
-      // Fall back to regular readdir
-      useTraversalOperation(budget);
-      const entries = await ctx.fs.readdir(fullDirPath);
-      for (const entry of entries) {
-        useTraversalOperation(budget);
-        if (matchGlob(entry, globPart, { stripQuotes: true })) {
-          const fullPath = lastSlash === -1 ? entry : `${dirPath}/${entry}`;
-          addTraversalResult(budget);
-          result.push({ path: fullPath });
-        }
-      }
-    }
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    // Directory doesn't exist - return empty
-  }
-
-  return result.sort((a, b) => a.path.localeCompare(b.path));
-}
-
-/**
- * Optimized recursive expansion that returns FileEntry with type info
- * Uses readdirWithFileTypes when available to avoid stat calls
- */
-async function expandRecursiveWithTypes(
-  path: string,
-  ctx: RuntimeCommandContext,
-  includePatterns: string[] = [],
-  excludePatterns: string[] = [],
-  excludeDirPatterns: string[] = [],
-  knownIsFile?: boolean,
-  budget: GrepTraversalBudget = {
-    operations: 0,
-    results: 0,
-    maxOperations: ctx.limits.maxGlobOperations,
-    maxResults: ctx.limits.maxArrayElements,
-  },
-  result: FileEntry[] = [],
+  result: FileEntry[],
   depth = 0,
-): Promise<FileEntry[]> {
-  if (depth >= MAX_GREP_DEPTH) return result;
-  const fullPath = ctx.fs.resolvePath(ctx.cwd, path);
-
+): Promise<"file" | "directory"> {
+  if (depth >= MAX_GREP_DEPTH) return "file";
+  const fullPath = ctx.fs.resolvePath(ctx.cwd, path || ".");
   try {
-    // Determine if it's a file or directory
-    let isFile: boolean;
-    let isDirectory: boolean;
-
-    if (knownIsFile !== undefined) {
-      isFile = knownIsFile;
-      isDirectory = !knownIsFile;
-    } else {
+    if (isFile === undefined) {
       useTraversalOperation(budget);
       const stat = await ctx.fs.stat(fullPath);
+      if (!stat.isFile && !stat.isDirectory) return "file";
       isFile = stat.isFile;
-      isDirectory = stat.isDirectory;
     }
-
     if (isFile) {
-      const basename = path.split("/").pop() || path;
-
-      // Check exclude patterns
-      if (excludePatterns.length > 0) {
-        if (
-          excludePatterns.some((p) =>
-            matchGlob(basename, p, { stripQuotes: true }),
-          )
-        ) {
-          return result;
-        }
+      if (isSelected(path, options)) {
+        addTraversalResult(budget);
+        result.push({ path, isFile: true });
       }
-
-      // Check include patterns
-      if (includePatterns.length > 0) {
-        if (
-          !includePatterns.some((p) =>
-            matchGlob(basename, p, { stripQuotes: true }),
-          )
-        ) {
-          return result;
-        }
-      }
-      addTraversalResult(budget);
-      result.push({ path, isFile: true });
-      return result;
+      return "file";
     }
 
-    if (!isDirectory) {
-      return result;
+    const directory = path.replace(/\/$/, "");
+    const name = directory.split("/").pop() ?? "";
+    if (
+      options.excludeDir.some((glob) =>
+        matchGlob(name, glob, { stripQuotes: true }),
+      )
+    ) {
+      return "directory";
     }
 
-    // Check if directory should be excluded
-    const dirName = path.split("/").pop() || path;
-    if (excludeDirPatterns.length > 0) {
-      if (
-        excludeDirPatterns.some((p) =>
-          matchGlob(dirName, p, { stripQuotes: true }),
-        )
-      ) {
-        return result;
-      }
-    }
-
-    // Use readdirWithFileTypes if available
-    if (ctx.fs.readdirWithFileTypes) {
+    useTraversalOperation(budget);
+    const entries: { name: string; isFile?: boolean }[] = ctx.fs
+      .readdirWithFileTypes
+      ? await ctx.fs.readdirWithFileTypes(fullPath)
+      : (await ctx.fs.readdir(fullPath)).map((name) => ({ name }));
+    for (const entry of entries) {
       useTraversalOperation(budget);
-      const entries = await ctx.fs.readdirWithFileTypes(fullPath);
-      for (const entry of entries) {
-        useTraversalOperation(budget);
-        if (entry.name.startsWith(".")) continue; // Skip hidden files
-
-        const entryPath = path === "." ? entry.name : `${path}/${entry.name}`;
-        await expandRecursiveWithTypes(
-          entryPath,
-          ctx,
-          includePatterns,
-          excludePatterns,
-          excludeDirPatterns,
-          entry.isFile,
-          budget,
-          result,
-          depth + 1,
-        );
-      }
-    } else {
-      useTraversalOperation(budget);
-      const entries = await ctx.fs.readdir(fullPath);
-      for (const entry of entries) {
-        useTraversalOperation(budget);
-        if (entry.startsWith(".")) continue; // Skip hidden files
-
-        const entryPath = path === "." ? entry : `${path}/${entry}`;
-        await expandRecursiveWithTypes(
-          entryPath,
-          ctx,
-          includePatterns,
-          excludePatterns,
-          excludeDirPatterns,
-          undefined,
-          budget,
-          result,
-          depth + 1,
-        );
-      }
+      await collectFiles(
+        {
+          path: path === "" ? entry.name : `${directory}/${entry.name}`,
+          isFile: entry.isFile,
+        },
+        ctx,
+        options,
+        budget,
+        result,
+        depth + 1,
+      );
     }
+    return "directory";
   } catch (error) {
     rethrowFatalExecutionError(error);
-    // Ignore errors
+    // Reading it fails again, and is reported then
+    if (depth === 0) result.push({ path });
+    return "file";
   }
-
-  return result;
 }
 
 // fgrep is equivalent to grep -F

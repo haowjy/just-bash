@@ -23,3 +23,4 @@ export {
   UserRegex,
   type UserRegexLimits,
 } from "./user-regex.js";
+export { WORD_END, WORD_START, wholeWords } from "./word-edges.js";

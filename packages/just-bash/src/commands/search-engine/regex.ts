@@ -7,6 +7,9 @@ import {
   createUserRegex,
   DEFAULT_MAX_REGEX_PATTERN_LENGTH,
   type UserRegex,
+  WORD_END,
+  WORD_START,
+  wholeWords,
 } from "../../regex/index.js";
 
 /** POSIX character class to JavaScript regex character range mapping (Map prevents prototype pollution) */
@@ -52,7 +55,7 @@ export interface RegexResult {
    * Optional fast-path filter: if every needle is absent from a line via
    * String.indexOf, the regex is guaranteed not to match and RE2 can be skipped.
    * Extracted only for patterns where it is provably safe (literal alternatives,
-   * optionally wrapped in \b...\b for -w mode). Null for anything more complex.
+   * optionally between word edges). Null for anything more complex.
    */
   preFilter?: PreFilter;
 }
@@ -72,8 +75,8 @@ export interface PreFilter {
  * - [[:digit:]] → [0-9]
  * - [[:alpha:][:digit:]] → [a-zA-Z0-9]
  * - [^[:alpha:]] → [^a-zA-Z]
- * - [[:<:]] → (?<![\\w]) (word start boundary)
- * - [[:>:]] → (?![\\w]) (word end boundary)
+ * - [[:<:]] → \\< (word start)
+ * - [[:>:]] → \\> (word end)
  */
 function transformPosixCharacterClasses(pattern: string): string {
   let result = "";
@@ -83,16 +86,13 @@ function transformPosixCharacterClasses(pattern: string): string {
 
   while (i < pattern.length) {
     // Check for word boundary extensions [[:<:]] and [[:>:]]
-    // Using \b instead of lookahead/lookbehind for RE2 compatibility
     if (pattern.slice(i, i + 7) === "[[:<:]]") {
-      // Word start boundary - use \b (works at word/non-word boundary)
-      result += "\\b";
+      result += "\\<";
       i += 7;
       continue;
     }
     if (pattern.slice(i, i + 7) === "[[:>:]]") {
-      // Word end boundary - use \b (works at word/non-word boundary)
-      result += "\\b";
+      result += "\\>";
       i += 7;
       continue;
     }
@@ -179,6 +179,30 @@ function transformPosixCharacterClasses(pattern: string): string {
   return result;
 }
 
+/** Translate \< and \>, which RE2 reads as literal characters. */
+function translateWordEdges(pattern: string): string {
+  let result = "";
+  let bracketStart = -1;
+  for (let i = 0; i < pattern.length; i++) {
+    let token = pattern[i];
+    if (token === "\\" && i + 1 < pattern.length) {
+      token += pattern[++i];
+      if (bracketStart === -1) {
+        if (token === "\\<") token = WORD_START;
+        else if (token === "\\>") token = WORD_END;
+      }
+    } else if (token === "[" && bracketStart === -1) {
+      bracketStart = i;
+    } else if (token === "]" && bracketStart !== -1) {
+      // A ] right after [ or [^ is one of the characters
+      const first = pattern[bracketStart + 1] === "^" ? 2 : 1;
+      if (i > bracketStart + first) bracketStart = -1;
+    }
+    result += token;
+  }
+  return result;
+}
+
 /**
  * Build a JavaScript RegExp from a pattern with the specified mode
  */
@@ -203,8 +227,16 @@ export function buildRegex(
       break;
     case "extended":
     case "perl": {
+      // In Perl syntax \< is a plain <
+      const source =
+        options.mode === "perl"
+          ? pattern.replace(/\\[\s\S]/g, (token) =>
+              token === "\\<" ? "<" : token === "\\>" ? ">" : token,
+            )
+          : pattern;
+
       // Transform POSIX character classes first
-      regexPattern = transformPosixCharacterClasses(pattern);
+      regexPattern = transformPosixCharacterClasses(source);
 
       // Convert (?P<name>...) to JavaScript's (?<name>...) syntax
       regexPattern = regexPattern.replace(/\(\?P<([^>]+)>/g, "(?<$1>");
@@ -234,11 +266,13 @@ export function buildRegex(
       break;
   }
 
+  if (options.mode !== "fixed") {
+    regexPattern = translateWordEdges(regexPattern);
+  }
+  const preFilter = extractPreFilter(regexPattern, options.ignoreCase ?? false);
+
   if (options.wholeWord) {
-    // Wrap in non-capturing group to handle alternation properly
-    // e.g., min|max should become \b(?:min|max)\b, not \bmin|max\b
-    // Using \b for RE2 compatibility (RE2 doesn't support lookahead/lookbehind)
-    regexPattern = `\\b(?:${regexPattern})\\b`;
+    regexPattern = wholeWords(regexPattern);
   }
   if (options.lineRegexp) {
     // Wrap in a non-capturing group so alternation binds inside the anchors:
@@ -260,7 +294,6 @@ export function buildRegex(
     (options.multiline ? "m" : "") +
     (options.multilineDotall ? "s" : "") +
     (needsUnicode ? "u" : "");
-  const preFilter = extractPreFilter(regexPattern, options.ignoreCase ?? false);
   return {
     regex: createUserRegex(regexPattern, flags),
     kResetGroup,
@@ -277,9 +310,8 @@ export function buildRegex(
  * Recognised shapes (covers the bulk of grep usage):
  *   - bare literal:        "interface"   -> ["interface"]
  *   - escaped literal:     "Promise\\(" -> ["Promise("]
- *   - whole-word wrapper:  "\\b(?:type)\\b" or "\\btype\\b" -> ["type"]
+ *   - between word edges:  "\\btype\\b" or "\\<type\\>" -> ["type"]
  *   - alternation:         "interface|type" -> ["interface", "type"]
- *   - whole-word + alt:    "\\b(?:foo|bar)\\b" -> ["foo", "bar"]
  *
  * Anchors (^, $) and any quantifier or character class disable extraction.
  * False positives are fine (we just run the regex anyway); false negatives
@@ -290,16 +322,10 @@ function extractPreFilter(
   ignoreCase: boolean,
 ): PreFilter | null {
   let core = jsPattern;
-
-  // Strip -w wrappers produced by buildRegex above.
-  if (core.startsWith("\\b(?:") && core.endsWith(")\\b")) {
-    core = core.slice("\\b(?:".length, core.length - ")\\b".length);
-  } else if (
-    core.startsWith("\\b") &&
-    core.endsWith("\\b") &&
-    core.length >= 4
-  ) {
-    core = core.slice(2, core.length - 2);
+  const before = [WORD_START, "\\b"].find((edge) => core.startsWith(edge));
+  const after = [WORD_END, "\\b"].find((edge) => core.endsWith(edge));
+  if (before && after && core.length >= before.length + after.length) {
+    core = core.slice(before.length, core.length - after.length);
   }
 
   if (core.length === 0) return null;

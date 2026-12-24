@@ -7,6 +7,8 @@ import {
   createUserRegex,
   DEFAULT_MAX_REGEX_PATTERN_LENGTH,
   type UserRegex,
+  WORD_END,
+  WORD_START,
 } from "../../regex/index.js";
 
 /** Compile a sed regex, basic or extended. Throws if it is not valid. */
@@ -271,12 +273,20 @@ export function breToEre(pattern: string): string {
   return result;
 }
 
+const GNU_ANCHORS = new Map<string, string>([
+  ["\\<", WORD_START],
+  ["\\>", WORD_END],
+  ["\\`", "\\A"],
+  ["\\'", "\\z"],
+]);
+
 /**
  * Normalize regex patterns for JavaScript RegExp.
  * Converts GNU sed extensions to JavaScript-compatible syntax.
  *
  * Handles:
  * - {,n} → {0,n} (GNU extension: "0 to n times")
+ * - \< \> (word start and end), \` \' (start and end of the pattern space)
  */
 export function normalizeForJs(pattern: string): string {
   if (pattern.length > DEFAULT_MAX_REGEX_PATTERN_LENGTH) {
@@ -291,7 +301,11 @@ export function normalizeForJs(pattern: string): string {
   let inBracket = false;
 
   for (let i = 0; i < pattern.length; i++) {
-    if (pattern[i] === "[" && !inBracket) {
+    if (pattern[i] === "\\" && !inBracket && i + 1 < pattern.length) {
+      const token = pattern.slice(i, i + 2);
+      result += GNU_ANCHORS.get(token) ?? token;
+      i++;
+    } else if (pattern[i] === "[" && !inBracket) {
       inBracket = true;
       result += "[";
       i++;

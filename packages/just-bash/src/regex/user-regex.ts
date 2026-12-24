@@ -11,6 +11,7 @@
 import { RE2JS, RE2JSSyntaxException } from "re2js";
 import { BoundedStringBuilder } from "../bounded-builder.js";
 import { ExecutionLimitError } from "../interpreter/errors.js";
+import { looksBehindOnlyForWords } from "./word-edges.js";
 
 const DEFAULT_MAX_REGEX_RESULTS = 1_000_000;
 const DEFAULT_MAX_REGEX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -132,7 +133,8 @@ const COMPILED_CACHE_MAX_PATTERN_LENGTH = 1024;
 const compiledCache = new Map<string, RE2JS>();
 
 function compilePattern(pattern: string, flags: string): RE2JS {
-  const re2Flags = convertFlags(flags);
+  let re2Flags = convertFlags(flags);
+  if (looksBehindOnlyForWords(pattern)) re2Flags |= RE2JS.LOOKBEHINDS;
   if (pattern.length > COMPILED_CACHE_MAX_PATTERN_LENGTH) {
     return RE2JS.compile(translatePattern(pattern), re2Flags);
   }

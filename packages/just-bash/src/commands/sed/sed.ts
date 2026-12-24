@@ -252,6 +252,7 @@ export const sedCommand: RuntimeCommand = {
     const { stdout, stderr } = sedFiles;
     let exitCode = 0;
     let stdinConsumed = false;
+    let reachedDirectory = false; // No input after it is read
     const readInput = (file: string): Promise<string | undefined> => {
       if (file === "-") {
         const text = stdinConsumed ? "" : decodeBytesToUtf8(ctx.stdin);
@@ -259,10 +260,22 @@ export const sedCommand: RuntimeCommand = {
         return Promise.resolve(text);
       }
       const path = ctx.fs.resolvePath(ctx.cwd, file);
-      return ctx.fs.readFile(path).catch((e: unknown) => {
+      return ctx.fs.readFile(path).catch(async (e: unknown) => {
         rethrowFatalExecutionError(e);
-        stderr.write(`sed: can't read ${file}: No such file or directory\n`);
-        exitCode = 2;
+        reachedDirectory = await withDefenseContext("input file stat", () =>
+          ctx.fs.stat(path).then(
+            (stat) => stat.isDirectory,
+            () => false,
+          ),
+        );
+        if (!reachedDirectory) {
+          stderr.write(`sed: can't read ${file}: No such file or directory\n`);
+        } else if (inPlace) {
+          stderr.write(`sed: couldn't edit ${file}: not a regular file\n`);
+        } else {
+          stderr.write(`sed: read error on ${file}: Is a directory\n`);
+        }
+        exitCode = reachedDirectory ? 4 : 2;
         return undefined;
       });
     };
@@ -305,6 +318,7 @@ export const sedCommand: RuntimeCommand = {
         const text = await withDefenseContext("input file read", () =>
           readInput(name),
         );
+        if (reachedDirectory) break;
         if (text === undefined) continue;
         if (!inPlace && !separate) {
           inputs.push({ name, text });

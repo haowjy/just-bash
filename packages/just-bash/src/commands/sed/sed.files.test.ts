@@ -100,4 +100,15 @@ describe("sed files", () => {
     );
     expect(result.exitCode).toBe(0);
   });
+
+  it("stops at a directory", async () => {
+    const env = new Bash({ files, cwd: "/" });
+    const result = await env.exec(
+      "mkdir d; sed -i s/o/0/ a.txt d b.txt; echo $?; sed -n p a.txt d b.txt; echo $?; cat b.txt",
+    );
+    expect(result.stdout).toBe("4\n0ne\ntw0\n4\nthree\nfour\n");
+    expect(result.stderr).toBe(
+      "sed: couldn't edit d: not a regular file\nsed: read error on d: Is a directory\n",
+    );
+  });
 });

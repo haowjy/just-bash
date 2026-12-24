@@ -4,21 +4,21 @@
  * Holds all state for AWK program execution.
  */
 
-import { ConstantRegex, type RegexLike } from "../../../regex/index.js";
+import type { RegexLike } from "../../../regex/index.js";
 import type { FeatureCoverageWriter } from "../../../types.js";
 import type { AwkFunctionDef } from "../ast.js";
+import type { RecordReader } from "./records.js";
 import type { AwkFileSystem, AwkValue } from "./types.js";
 
 const DEFAULT_MAX_ITERATIONS = 10000;
 // Keep low to prevent JS stack overflow (each AWK call uses ~10-20 JS stack frames)
 const DEFAULT_MAX_RECURSION_DEPTH = 100;
-// Default field separator for AWK (whitespace)
-const DEFAULT_FIELD_SEP = new ConstantRegex(/\s+/);
 
 export interface AwkRuntimeContext {
   // Built-in variables
   FS: string;
   OFS: string;
+  RS: string;
   ORS: string;
   OFMT: string;
   NR: number;
@@ -49,13 +49,15 @@ export interface AwkRuntimeContext {
   // User-defined functions (from AST)
   functions: Map<string, AwkFunctionDef>;
 
-  // For getline support (current file)
-  lines?: string[];
-  lineIndex?: number;
+  /** Next record of the main input, across files. Undefined at the end. */
+  nextMainRecord?: () => Promise<string | undefined>;
   /** Internal getline streams, isolated from the AWK variable namespace. */
-  getlineCommandStreams: Map<string, { lines: string[]; index: number }>;
-  getlineFileStreams: Map<string, { lines: string[]; index: number }>;
-  fieldSep: RegexLike;
+  getlineCommandStreams: Map<string, RecordReader>;
+  getlineFileStreams: Map<string, RecordReader>;
+  // What FS and RS stand for: plain text or a regex. Not used for FS " " and
+  // RS "", which have rules of their own
+  fieldSep: string | RegexLike;
+  recordSep: string | RegexLike;
 
   // Execution limits
   maxIterations: number;
@@ -106,7 +108,6 @@ export interface AwkRuntimeContext {
 }
 
 export interface CreateContextOptions {
-  fieldSep?: RegexLike;
   maxIterations?: number;
   maxRecursionDepth?: number;
   maxOutputSize?: number;
@@ -124,7 +125,6 @@ export function createRuntimeContext(
   options: CreateContextOptions = {},
 ): AwkRuntimeContext {
   const {
-    fieldSep = DEFAULT_FIELD_SEP,
     maxIterations = DEFAULT_MAX_ITERATIONS,
     maxRecursionDepth = DEFAULT_MAX_RECURSION_DEPTH,
     maxOutputSize = 0,
@@ -139,6 +139,7 @@ export function createRuntimeContext(
   return {
     FS: " ",
     OFS: " ",
+    RS: "\n",
     ORS: "\n",
     OFMT: "%.6g",
     NR: 0,
@@ -166,7 +167,8 @@ export function createRuntimeContext(
     getlineCommandStreams: new Map(),
     getlineFileStreams: new Map(),
 
-    fieldSep,
+    fieldSep: " ",
+    recordSep: "\n",
     maxIterations,
     maxRecursionDepth,
     maxOutputSize,

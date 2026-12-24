@@ -13,8 +13,10 @@ import type { AwkExpr } from "./ast.js";
 import type { AwkRuntimeContext } from "./interpreter/context.js";
 import {
   ensureFieldCount,
+  parseSeparator,
   rebuildLine,
   splitFields,
+  splitText,
 } from "./interpreter/fields.js";
 import type { AwkValue } from "./interpreter/types.js";
 
@@ -221,27 +223,19 @@ async function awkSplit(
   }
   const arrayName = arrayExpr.name;
 
-  let sep: string | UserRegex = ctx.FS;
+  let sep = ctx.fieldSep;
   if (args.length >= 3) {
     const sepExpr = args[2];
-    // Check if the separator is a regex literal
-    if (sepExpr.type === "regex") {
-      sep = createUserRegex(sepExpr.pattern);
-    } else {
-      const sepVal = toAwkString(await evaluator.evalExpr(sepExpr));
-      sep = sepVal === " " ? createUserRegex("\\s+") : sepVal;
-    }
-  } else if (ctx.FS === " ") {
-    sep = createUserRegex("\\s+");
+    sep =
+      sepExpr.type === "regex"
+        ? createUserRegex(sepExpr.pattern)
+        : parseSeparator(toAwkString(await evaluator.evalExpr(sepExpr)));
   }
 
   const previousCount = Object.keys(ctx.arrays[arrayName] ?? {}).length;
   const available =
     ctx.maxArrayElements - ctx.arrayElementCount + previousCount;
-  const parts =
-    typeof sep === "string"
-      ? str.split(sep, available + 1)
-      : sep.split(str, available + 1);
+  const parts = splitText(str, sep, available + 1);
   if (parts.length > available) {
     throw new ExecutionLimitError(
       `array element limit exceeded (${ctx.maxArrayElements})`,

@@ -6,7 +6,12 @@
 
 import { ExecutionLimitError } from "../../../interpreter/errors.js";
 import type { AwkRuntimeContext } from "./context.js";
-import { ensureFieldCount, rebuildLine, setFieldSeparator } from "./fields.js";
+import {
+  ensureFieldCount,
+  parseSeparator,
+  rebuildLine,
+  setFieldSeparator,
+} from "./fields.js";
 import { toAwkString, toNumber } from "./type-coercion.js";
 import type { AwkValue } from "./types.js";
 
@@ -19,6 +24,8 @@ export function getVariable(ctx: AwkRuntimeContext, name: string): AwkValue {
       return ctx.FS;
     case "OFS":
       return ctx.OFS;
+    case "RS":
+      return ctx.RS;
     case "ORS":
       return ctx.ORS;
     case "OFMT":
@@ -58,6 +65,10 @@ export function setVariable(
       return;
     case "OFS":
       ctx.OFS = toAwkString(value);
+      return;
+    case "RS":
+      ctx.RS = toAwkString(value);
+      ctx.recordSep = parseSeparator(ctx.RS);
       return;
     case "ORS":
       ctx.ORS = toAwkString(value);

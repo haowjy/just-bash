@@ -11,7 +11,6 @@ import {
   ExecutionAbortedError,
   ExecutionLimitError,
 } from "../../interpreter/errors.js";
-import { ConstantRegex, createUserRegex } from "../../regex/index.js";
 import {
   assertDefenseContext,
   awaitWithDefenseContext,
@@ -30,6 +29,12 @@ import {
   AwkInterpreter,
   createRuntimeContext,
 } from "./interpreter/index.js";
+import {
+  createRecordReader,
+  type RecordReader,
+  readRecord,
+} from "./interpreter/records.js";
+import { setVariable } from "./interpreter/variables.js";
 import { AwkParser } from "./parser2.js";
 
 const awkHelp = {
@@ -61,32 +66,27 @@ export const awkCommand2: RuntimeCommand = {
       return showHelp(awkHelp);
     }
 
-    let fieldSep: import("../../regex/index.js").RegexLike = new ConstantRegex(
-      /\s+/,
-    );
-    let fieldSepStr = " ";
-    // Use null-prototype to prevent prototype pollution with user-controlled -v names
-    const vars: Record<string, string | number> = Object.create(null);
+    // -F and -v, in order
+    const assignments: Array<[name: string, value: string]> = [];
     let programIdx = 0;
 
     // Parse options
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (arg === "-F" && i + 1 < args.length) {
-        fieldSepStr = processEscapes(args[++i]);
-        fieldSep = createFieldSepRegex(fieldSepStr);
+        assignments.push(["FS", processEscapes(args[++i])]);
         programIdx = i + 1;
       } else if (arg.startsWith("-F")) {
-        fieldSepStr = processEscapes(arg.slice(2));
-        fieldSep = createFieldSepRegex(fieldSepStr);
+        assignments.push(["FS", processEscapes(arg.slice(2))]);
         programIdx = i + 1;
       } else if (arg === "-v" && i + 1 < args.length) {
         const assignment = args[++i];
         const eqIdx = assignment.indexOf("=");
         if (eqIdx > 0) {
-          const varName = assignment.slice(0, eqIdx);
-          const varValue = processEscapes(assignment.slice(eqIdx + 1));
-          vars[varName] = varValue;
+          assignments.push([
+            assignment.slice(0, eqIdx),
+            processEscapes(assignment.slice(eqIdx + 1)),
+          ]);
         }
         programIdx = i + 1;
       } else if (arg.startsWith("--")) {
@@ -153,7 +153,6 @@ export const awkCommand2: RuntimeCommand = {
     // Create runtime context
     const execFn = ctx.exec;
     const runtimeCtx = createRuntimeContext({
-      fieldSep,
       maxIterations: ctx.limits.maxAwkIterations,
       maxOutputSize: Math.min(
         ctx.limits.maxStringLength,
@@ -172,9 +171,9 @@ export const awkCommand2: RuntimeCommand = {
       coverage: ctx.coverage,
       requireDefenseContext: ctx.requireDefenseContext,
     });
-    runtimeCtx.FS = fieldSepStr;
-    // Use Object.assign with null-prototype to preserve safety
-    runtimeCtx.vars = Object.assign(Object.create(null), vars);
+    for (const [name, value] of assignments) {
+      setVariable(runtimeCtx, name, value);
+    }
 
     // Set up ARGC/ARGV
     // ARGV[0] is "awk", ARGV[1..n] are the input files
@@ -199,6 +198,87 @@ export const awkCommand2: RuntimeCommand = {
     );
     // Check if there are END blocks (need to read files to populate NR)
     const hasEndBlocks = ast.rules.some((rule) => rule.pattern?.type === "end");
+
+    const maxInputBytes = Math.min(
+      ctx.limits.maxInputBytes,
+      ctx.limits.maxStringLength,
+    );
+    let aggregateInputBytes = 0;
+    const checkInputSize = (bytes: number): void => {
+      if (bytes > maxInputBytes - aggregateInputBytes) {
+        throw new ExecutionLimitError(
+          `aggregate input size limit exceeded (${maxInputBytes} bytes)`,
+          "string_length",
+        );
+      }
+    };
+
+    const readInputFile = async (file: string): Promise<string> => {
+      // awk parses fields with regex / FS — decode bytes to UTF-8 so
+      // non-ASCII data isn't split mid-codepoint.
+      if (file === "-") return decodeBytesToUtf8(ctx.stdin);
+      try {
+        const filePath = ctx.fs.resolvePath(ctx.cwd, file);
+        const stat = await withDefenseContext("input file stat", () =>
+          ctx.fs.stat(filePath),
+        );
+        checkInputSize(stat.size);
+        return await withDefenseContext("input file read", () =>
+          ctx.fs.readFile(filePath),
+        );
+      } catch (e) {
+        rethrowFatalExecutionError(e);
+        throw new InputFileError(file);
+      }
+    };
+
+    // The main input is all files in turn, read by the rules and by getline.
+    // An operand like OFS=, is an assignment, made when its turn comes.
+    let nextOperand = 0;
+    let sawFile = false;
+    let reader: RecordReader | undefined;
+    const openNextInput = async (): Promise<boolean> => {
+      while (nextOperand < files.length) {
+        const operand = files[nextOperand++];
+        const assignment = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(operand);
+        if (!assignment) {
+          await withDefenseContext("input file opening", () =>
+            openInput(operand, operand),
+          );
+          return true;
+        }
+        setVariable(runtimeCtx, assignment[1], processEscapes(assignment[2]));
+      }
+      if (sawFile) return false;
+      await withDefenseContext("standard input opening", () =>
+        openInput("-", ""),
+      );
+      return true;
+    };
+    const openInput = async (file: string, name: string): Promise<void> => {
+      sawFile = true;
+      const content = await withDefenseContext("input reading", () =>
+        readInputFile(file),
+      );
+      const bytes = utf8ByteLength(content);
+      checkInputSize(bytes);
+      aggregateInputBytes += bytes;
+      runtimeCtx.FILENAME = name;
+      runtimeCtx.FNR = 0;
+      reader = createRecordReader(content);
+    };
+    const nextMainRecord = async (): Promise<string | undefined> => {
+      while (true) {
+        const record = reader && readRecord(runtimeCtx, reader);
+        if (record !== undefined) return record;
+        reader = undefined;
+        const opened = await withDefenseContext("next input opening", () =>
+          openNextInput(),
+        );
+        if (!opened) return undefined;
+      }
+    };
+    runtimeCtx.nextMainRecord = nextMainRecord;
 
     // Execute BEGIN blocks
     try {
@@ -226,99 +306,18 @@ export const awkCommand2: RuntimeCommand = {
         };
       }
 
-      const maxInputBytes = Math.min(
-        ctx.limits.maxInputBytes,
-        ctx.limits.maxStringLength,
-      );
-      const maxRecords = ctx.limits.maxArrayElements;
-      let aggregateInputBytes = 0;
-
-      const processInput = async (
-        filename: string,
-        content: string,
-      ): Promise<void> => {
-        const contentBytes = utf8ByteLength(content);
-        if (contentBytes > maxInputBytes - aggregateInputBytes) {
-          throw new ExecutionLimitError(
-            `aggregate input size limit exceeded (${maxInputBytes} bytes)`,
-            "string_length",
-          );
-        }
-        aggregateInputBytes += contentBytes;
-
-        let recordCount = content.length > 0 ? 1 : 0;
-        for (let index = 0; index < content.length; index++) {
-          if (content.charCodeAt(index) === 10) recordCount++;
-          if (recordCount > maxRecords + 1) {
-            throw new ExecutionLimitError(
-              `record array limit exceeded (${maxRecords})`,
-              "array_elements",
-            );
-          }
-        }
-
-        const lines = content.split("\n");
-        if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-        if (lines.length > maxRecords) {
-          throw new ExecutionLimitError(
-            `record array limit exceeded (${maxRecords})`,
-            "array_elements",
-          );
-        }
-
-        runtimeCtx.FILENAME = filename;
-        runtimeCtx.FNR = 0;
-        runtimeCtx.lines = lines;
-        runtimeCtx.lineIndex = -1;
-        runtimeCtx.shouldNextFile = false;
-
-        // Use while loop with lineIndex to support getline advancing the line
-        while (runtimeCtx.lineIndex < lines.length - 1) {
-          runtimeCtx.lineIndex++;
-          const activeLineIndex = runtimeCtx.lineIndex;
-          await withDefenseContext("line execution", () =>
-            interp.executeLine(lines[activeLineIndex]),
-          );
-          if (runtimeCtx.shouldExit || runtimeCtx.shouldNextFile) break;
-        }
-      };
-
-      if (files.length > 0) {
-        for (const file of files) {
-          let content: string;
-          try {
-            const filePath = ctx.fs.resolvePath(ctx.cwd, file);
-            const stat = await withDefenseContext("input file stat", () =>
-              ctx.fs.stat(filePath),
-            );
-            if (stat.size > maxInputBytes - aggregateInputBytes) {
-              throw new ExecutionLimitError(
-                `aggregate input size limit exceeded (${maxInputBytes} bytes)`,
-                "string_length",
-              );
-            }
-            content = await withDefenseContext("input file read", () =>
-              ctx.fs.readFile(filePath),
-            );
-          } catch (e) {
-            rethrowFatalExecutionError(e);
-            return {
-              stdout: "",
-              stderr: `awk: ${file}: No such file or directory\n`,
-              exitCode: 1,
-            };
-          }
-          await withDefenseContext("input processing", () =>
-            processInput(file, content),
-          );
-          if (runtimeCtx.shouldExit) break;
-        }
-      } else {
-        // awk parses fields with regex / FS — decode bytes to UTF-8 so
-        // non-ASCII data isn't split mid-codepoint.
-        await withDefenseContext("stdin processing", () =>
-          processInput("", decodeBytesToUtf8(ctx.stdin)),
+      while (!runtimeCtx.shouldExit) {
+        const record = await withDefenseContext("input reading", () =>
+          nextMainRecord(),
         );
+        if (record === undefined) break;
+        await withDefenseContext("line execution", () =>
+          interp.executeLine(record),
+        );
+        if (runtimeCtx.shouldNextFile) {
+          runtimeCtx.shouldNextFile = false;
+          reader = undefined;
+        }
       }
 
       // Execute END blocks (always run, even after exit - AWK semantics)
@@ -337,6 +336,13 @@ export const awkCommand2: RuntimeCommand = {
       ) {
         throw e;
       }
+      if (e instanceof InputFileError) {
+        return {
+          stdout: "",
+          stderr: `awk: ${e.file}: No such file or directory\n`,
+          exitCode: 1,
+        };
+      }
       // Handle errors during execution
       const msg = e instanceof Error ? e.message : String(e);
       const exitCode =
@@ -350,6 +356,12 @@ export const awkCommand2: RuntimeCommand = {
   },
 };
 
+class InputFileError extends Error {
+  constructor(readonly file: string) {
+    super("input file cannot be read");
+  }
+}
+
 function processEscapes(str: string): string {
   return str
     .replace(/\\t/g, "\t")
@@ -360,30 +372,6 @@ function processEscapes(str: string): string {
     .replace(/\\a/g, "\x07") // bell
     .replace(/\\v/g, "\v")
     .replace(/\\\\/g, "\\");
-}
-
-function createFieldSepRegex(
-  sep: string,
-): import("../../regex/index.js").UserRegex {
-  if (sep === " ") {
-    return createUserRegex("\\s+");
-  }
-
-  const regexMetachars = /[[\](){}.*+?^$|\\]/;
-  if (regexMetachars.test(sep)) {
-    try {
-      return createUserRegex(sep);
-    } catch (error) {
-      rethrowFatalExecutionError(error);
-      return createUserRegex(escapeForRegex(sep));
-    }
-  }
-
-  return createUserRegex(escapeForRegex(sep));
-}
-
-function escapeForRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 import type { CommandFuzzInfo } from "../fuzz-flags-types.js";

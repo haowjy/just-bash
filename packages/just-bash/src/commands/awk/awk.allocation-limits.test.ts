@@ -69,13 +69,13 @@ describe("AWK prospective allocation limits", () => {
     expect(result.exitCode).toBe(ExecutionLimitError.EXIT_CODE);
   });
 
-  it("rejects record arrays before splitting beyond maxArrayElements", async () => {
+  it("stops reading records beyond maxArrayElements", async () => {
     const bash = new Bash({
       files: { "/records": "one\ntwo\nthree\n" },
       executionLimits: { maxArrayElements: 2 },
     });
     const result = await bash.exec("awk '{ print }' /records");
-    expect(result.stdout).toBe("");
+    expect(result.stdout).toBe("one\ntwo\n");
     expect(result.stderr).toBe("awk: record array limit exceeded (2)\n");
     expect(result.exitCode).toBe(ExecutionLimitError.EXIT_CODE);
   });

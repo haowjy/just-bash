@@ -1306,6 +1306,9 @@ export class AwkParser {
         return { type: "array_access", array: name, key };
       }
 
+      // length without parentheses is the length of the line
+      if (name === "length") return { type: "call", name, args: [] };
+
       // Simple variable
       return { type: "variable", name };
     }

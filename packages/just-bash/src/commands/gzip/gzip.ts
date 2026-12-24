@@ -390,12 +390,7 @@ async function readReservedFile(
   const lease = ctx.executionScope?.reserveBytes("gzip input", stat.size, site);
   try {
     const data = await ctx.fs.readFileBuffer(path);
-    if (data.byteLength > stat.size) {
-      throw new ExecutionLimitError(
-        "gzip: input grew while being read",
-        "string_length",
-      );
-    }
+    lease?.growTo(data.byteLength);
     ctx.executionScope?.consumeInput(data.byteLength, site);
     return { data, lease };
   } catch (error) {

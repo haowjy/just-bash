@@ -11,7 +11,7 @@ import {
   unsafeBytesFromLatin1,
   utf8ByteLength,
 } from "../../encoding.js";
-import type { ResourceLease } from "../../execution-scope.js";
+import type { ByteLease, ResourceLease } from "../../execution-scope.js";
 import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import { FileTraversalBudget } from "../../fs/traversal.js";
 import { shellJoinArgs } from "../../helpers/shell-quote.js";
@@ -215,10 +215,13 @@ export async function executeSearch(
           rawContent = await readBytesFrom(ctx.fs, filePath);
           const actualBytes = latin1FromBytes(rawContent).length;
           if (actualBytes > contentBytes) {
-            throw new ExecutionLimitError(
-              "rg: pattern file grew while being read",
-              "string_length",
+            aggregatePatternInputBytes = accountPatternInput(
+              ctx,
+              actualBytes - contentBytes,
+              aggregatePatternInputBytes,
             );
+            lease.release();
+            patternSourceLeases.push(reservePatternSource(ctx, actualBytes));
           }
           contentBytes = actualBytes;
         }
@@ -1010,7 +1013,7 @@ async function readFileContent(
   isBinary: boolean;
   lease?: ResourceLease;
 } | null> {
-  let lease: ResourceLease | undefined;
+  let lease: ByteLease | undefined;
   try {
     // Check for preprocessing with --pre
     if (options.preprocessor && ctx.exec) {
@@ -1059,13 +1062,7 @@ async function readFileContent(
         "rg",
       );
       const buffer = await ctx.fs.readFileBuffer(filePath);
-      if (buffer.byteLength > stat.size) {
-        inputLease?.release();
-        throw new ExecutionLimitError(
-          "rg: file grew while being read",
-          "string_length",
-        );
-      }
+      inputLease?.growTo(buffer.byteLength);
       ctx.executionScope?.consumeInput(buffer.byteLength, "rg");
       if (isGzip(buffer)) {
         let outputLease: ResourceLease | undefined;
@@ -1117,12 +1114,7 @@ async function readFileContent(
     );
     const rawContent = await readBytesFrom(ctx.fs, filePath);
     const contentBytes = latin1FromBytes(rawContent).length;
-    if (contentBytes > stat.size) {
-      throw new ExecutionLimitError(
-        "rg: file grew while being read",
-        "string_length",
-      );
-    }
+    lease?.growTo(contentBytes * 2);
     ctx.executionScope?.consumeInput(contentBytes, "rg");
     const content = decodeBytesToUtf8(rawContent, ctx.limits.maxStringLength);
     const sample = content.slice(0, 8192);

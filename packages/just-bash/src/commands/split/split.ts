@@ -8,13 +8,12 @@
  */
 
 import { latin1FromBytes, utf8ByteLength } from "../../encoding.js";
-import type { ResourceLease } from "../../execution-scope.js";
+import type { ByteLease } from "../../execution-scope.js";
 import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import {
   type ResolvedFileIdentity,
   resolveFileIdentity,
 } from "../../fs/traversal.js";
-import { ExecutionLimitError } from "../../interpreter/errors.js";
 import type {
   ExecResult,
   RuntimeCommand,
@@ -432,7 +431,7 @@ export const split: RuntimeCommand = {
     // non-ASCII files.
     let content: Uint8Array;
     let inputPath: string | null = null;
-    let contentLease: ResourceLease | undefined;
+    let contentLease: ByteLease | undefined;
     if (inputFile === "-") {
       const inputLength = latin1FromBytes(ctx.stdin).length;
       contentLease = ctx.executionScope?.reserveBytes(
@@ -451,12 +450,7 @@ export const split: RuntimeCommand = {
           "split",
         );
         content = await ctx.fs.readFileBuffer(inputPath);
-        if (content.byteLength > stat.size) {
-          throw new ExecutionLimitError(
-            "split: input grew while being read",
-            "string_length",
-          );
-        }
+        contentLease?.growTo(content.byteLength * 2);
         ctx.executionScope?.consumeInput(content.byteLength, "split");
       } catch (error) {
         contentLease?.release();

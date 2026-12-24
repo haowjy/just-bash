@@ -11,6 +11,14 @@ export interface ResourceLease {
   release(): void;
 }
 
+export interface ByteLease extends ResourceLease {
+  /**
+   * Hold at least `bytes` from now on. For a file whose `stat` size was only
+   * an estimate: a virtual filesystem may render content as it is read.
+   */
+  growTo(bytes: number): void;
+}
+
 /**
  * Accounting capability exposed to commands. Administrative lifecycle and
  * result-accounting operations intentionally remain on ExecutionScope only.
@@ -25,8 +33,8 @@ export interface CommandExecutionBudget {
     site?: string,
   ): number;
   consumeInput(bytes: number, site?: string): number;
-  reserveBytes(bytes: number, site?: string): ResourceLease;
-  reserveBytes(kind: string, bytes: number, site?: string): ResourceLease;
+  reserveBytes(bytes: number, site?: string): ByteLease;
+  reserveBytes(kind: string, bytes: number, site?: string): ByteLease;
   enterDepth(kind: string, site?: string): ResourceLease;
   enterDepth(kind: string, maximum: number, site?: string): ResourceLease;
   throwIfAborted(site?: string): void;
@@ -183,13 +191,13 @@ export class ExecutionScope {
     return next;
   }
 
-  reserveBytes(bytes: number, site?: string): ResourceLease;
-  reserveBytes(kind: string, bytes: number, site?: string): ResourceLease;
+  reserveBytes(bytes: number, site?: string): ByteLease;
+  reserveBytes(kind: string, bytes: number, site?: string): ByteLease;
   reserveBytes(
     kindOrBytes: string | number,
     bytesOrSite?: number | string,
     maybeSite?: string,
-  ): ResourceLease {
+  ): ByteLease {
     this.assertUsable();
     const kind = typeof kindOrBytes === "string" ? kindOrBytes : "live";
     const bytes =
@@ -198,6 +206,28 @@ export class ExecutionScope {
       typeof kindOrBytes === "string"
         ? (maybeSite ?? kind)
         : ((bytesOrSite as string | undefined) ?? "execution");
+    this.holdBytes(kind, bytes, site);
+    let held = bytes;
+    let released = false;
+    return {
+      growTo: (total) => {
+        if (released || total <= held) return;
+        this.holdBytes(kind, total - held, site);
+        held = total;
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        this.liveBytes -= held;
+        const next = (this.bytesByKind.get(kind) ?? held) - held;
+        if (next <= 0) this.bytesByKind.delete(kind);
+        else this.bytesByKind.set(kind, next);
+      },
+    };
+  }
+
+  private holdBytes(kind: string, bytes: number, site: string): void {
+    this.assertUsable();
     if (
       !Number.isSafeInteger(bytes) ||
       bytes < 0 ||
@@ -212,17 +242,6 @@ export class ExecutionScope {
     }
     this.liveBytes += bytes;
     this.bytesByKind.set(kind, (this.bytesByKind.get(kind) ?? 0) + bytes);
-    let released = false;
-    return {
-      release: () => {
-        if (released) return;
-        released = true;
-        this.liveBytes -= bytes;
-        const next = (this.bytesByKind.get(kind) ?? bytes) - bytes;
-        if (next <= 0) this.bytesByKind.delete(kind);
-        else this.bytesByKind.set(kind, next);
-      },
-    };
   }
 
   appendOutput(

@@ -29,6 +29,7 @@ import {
   AwkInterpreter,
   createRuntimeContext,
 } from "./interpreter/index.js";
+import { flushOutputFiles } from "./interpreter/output.js";
 import {
   createRecordReader,
   type RecordReader,
@@ -126,26 +127,23 @@ export const awkCommand2: RuntimeCommand = {
       return { stdout: "", stderr: `awk: ${msg}\n`, exitCode: 1 };
     }
 
-    // Create filesystem adapter with appendFile support
     const awkFs: AwkFileSystem = {
       readFile: ctx.fs.readFile.bind(ctx.fs),
       writeFile: ctx.fs.writeFile.bind(ctx.fs),
-      appendFile: async (path: string, content: string) => {
-        // Append by reading existing content and writing back
+      appendFile: async (path, content) => {
+        // A file system may replace a link that is appended to
+        let target = path;
         try {
-          const existing = await withDefenseContext("appendFile read", () =>
-            ctx.fs.readFile(path),
-          );
-          await withDefenseContext("appendFile write", () =>
-            ctx.fs.writeFile(path, existing + content),
+          target = await withDefenseContext("append target", () =>
+            ctx.fs.realpath(path),
           );
         } catch (e) {
           rethrowFatalExecutionError(e);
-          // File doesn't exist, just write
-          await withDefenseContext("appendFile create", () =>
-            ctx.fs.writeFile(path, content),
-          );
+          // No such file yet
         }
+        await withDefenseContext("append", () =>
+          ctx.fs.appendFile(target, content),
+        );
       },
       resolvePath: ctx.fs.resolvePath.bind(ctx.fs),
     };
@@ -217,6 +215,9 @@ export const awkCommand2: RuntimeCommand = {
       // awk parses fields with regex / FS — decode bytes to UTF-8 so
       // non-ASCII data isn't split mid-codepoint.
       if (file === "-") return decodeBytesToUtf8(ctx.stdin);
+      await withDefenseContext("output flush before input", () =>
+        flushOutputFiles(runtimeCtx),
+      );
       try {
         const filePath = ctx.fs.resolvePath(ctx.cwd, file);
         const stat = await withDefenseContext("input file stat", () =>
@@ -280,6 +281,18 @@ export const awkCommand2: RuntimeCommand = {
     };
     runtimeCtx.nextMainRecord = nextMainRecord;
 
+    // awk emits text; the pipeline handles encoding.
+    const finish = async (): Promise<ExecResult> => {
+      await withDefenseContext("final output flush", () =>
+        flushOutputFiles(runtimeCtx),
+      );
+      return {
+        stdout: interp.getOutput(),
+        stderr: runtimeCtx.errorOutput,
+        exitCode: interp.getExitCode(),
+      };
+    };
+
     // Execute BEGIN blocks
     try {
       await withDefenseContext("BEGIN execution", () => interp.executeBegin());
@@ -288,22 +301,14 @@ export const awkCommand2: RuntimeCommand = {
         await withDefenseContext("END execution after BEGIN exit", () =>
           interp.executeEnd(),
         );
-        return {
-          stdout: interp.getOutput(),
-          stderr: "",
-          exitCode: interp.getExitCode(),
-        };
+        return await withDefenseContext("finish", () => finish());
       }
 
       // Only skip file reading if there are no main rules AND no END blocks
       // END blocks need NR to be populated from reading files
       if (!hasMainRules && !hasEndBlocks) {
         // Just run END blocks (none), no input processing needed
-        return {
-          stdout: interp.getOutput(),
-          stderr: "",
-          exitCode: interp.getExitCode(),
-        };
+        return await withDefenseContext("finish", () => finish());
       }
 
       while (!runtimeCtx.shouldExit) {
@@ -323,12 +328,7 @@ export const awkCommand2: RuntimeCommand = {
       // Execute END blocks (always run, even after exit - AWK semantics)
       await withDefenseContext("END execution", () => interp.executeEnd());
 
-      // awk emits text; the pipeline handles encoding.
-      return {
-        stdout: interp.getOutput(),
-        stderr: "",
-        exitCode: interp.getExitCode(),
-      };
+      return await withDefenseContext("finish", () => finish());
     } catch (e) {
       if (
         e instanceof SecurityViolationError ||
@@ -339,17 +339,24 @@ export const awkCommand2: RuntimeCommand = {
       if (e instanceof InputFileError) {
         return {
           stdout: "",
-          stderr: `awk: ${e.file}: No such file or directory\n`,
+          stderr: `${runtimeCtx.errorOutput}awk: ${e.file}: No such file or directory\n`,
           exitCode: 1,
         };
       }
-      // Handle errors during execution
+      // Handle errors during execution. What was printed before them stays.
+      try {
+        await withDefenseContext("output flush after an error", () =>
+          flushOutputFiles(runtimeCtx),
+        );
+      } catch (flushError) {
+        rethrowFatalExecutionError(flushError);
+      }
       const msg = e instanceof Error ? e.message : String(e);
       const exitCode =
         e instanceof ExecutionLimitError ? ExecutionLimitError.EXIT_CODE : 2;
       return {
         stdout: interp.getOutput(),
-        stderr: `awk: ${msg}\n`,
+        stderr: `${runtimeCtx.errorOutput}awk: ${msg}\n`,
         exitCode,
       };
     }

@@ -23,6 +23,7 @@ import type {
 import { awkBuiltins } from "../builtins.js";
 import type { AwkRuntimeContext } from "./context.js";
 import { getField, setCurrentLine, setField } from "./fields.js";
+import { flushOutputFiles } from "./output.js";
 import { createRecordReader, readRecord } from "./records.js";
 import {
   isTruthy,
@@ -760,8 +761,11 @@ async function evalGetlineFromCommand(
 
   let stream = ctx.getlineCommandStreams.get(cmd);
   if (!stream) {
-    // First time running this command
+    // First time running this command, which may read what was printed
     try {
+      await withDefenseContext(ctx, "getline command flush", () =>
+        flushOutputFiles(ctx),
+      );
       const result = await withDefenseContext(ctx, "getline command exec", () =>
         execFn(cmd),
       );
@@ -810,17 +814,19 @@ async function evalGetlineFromFile(
     return 0;
   }
 
-  const filePath = fs.resolvePath(ctx.cwd, filename);
-
-  let stream = ctx.getlineFileStreams.get(filePath);
+  let stream = ctx.getlineFileStreams.get(filename);
   if (!stream) {
-    // First time reading this file
+    // First time reading this file, which may be one that was printed to
+    const filePath = fs.resolvePath(ctx.cwd, filename);
     try {
+      await withDefenseContext(ctx, "getline file flush", () =>
+        flushOutputFiles(ctx),
+      );
       const content = await withDefenseContext(ctx, "getline file read", () =>
         fs.readFile(filePath),
       );
       stream = createRecordReader(content);
-      ctx.getlineFileStreams.set(filePath, stream);
+      ctx.getlineFileStreams.set(filename, stream);
     } catch (e) {
       rethrowFatalExecutionError(e);
       return -1; // Error reading file

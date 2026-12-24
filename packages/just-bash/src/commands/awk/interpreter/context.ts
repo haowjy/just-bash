@@ -7,6 +7,7 @@
 import type { RegexLike } from "../../../regex/index.js";
 import type { FeatureCoverageWriter } from "../../../types.js";
 import type { AwkFunctionDef } from "../ast.js";
+import type { AwkOutputFile } from "./output.js";
 import type { RecordReader } from "./records.js";
 import type { AwkFileSystem, AwkValue } from "./types.js";
 
@@ -89,8 +90,10 @@ export interface AwkRuntimeContext {
   fs?: AwkFileSystem;
   cwd?: string;
 
-  // Track which files have been opened with > (for overwrite-then-append behavior)
-  openedFiles: Set<string>;
+  // Files opened with > and >>, by the name the program uses
+  outputFiles: Map<string, AwkOutputFile>;
+  // Text printed to /dev/stderr
+  errorOutput: string;
 
   // Random function override for testing
   random?: () => number;
@@ -189,7 +192,8 @@ export function createRuntimeContext(
 
     output: "",
     fileWriteBytes: 0,
-    openedFiles: new Set(),
+    outputFiles: new Map(),
+    errorOutput: "",
 
     fs,
     cwd,

@@ -14,25 +14,12 @@ import type { AwkArrayAccess, AwkExpr, AwkStmt, AwkVariable } from "../ast.js";
 import { formatPrintf } from "../builtins.js";
 import type { AwkRuntimeContext } from "./context.js";
 import { evalExpr, setBlockExecutor } from "./expressions.js";
+import { writeStdout, writeToFile } from "./output.js";
 import { isTruthy, toAwkString, toNumber } from "./type-coercion.js";
 import { deleteArray, deleteArrayElement } from "./variables.js";
 
 // Register the block executor with expressions module (for user function calls)
 setBlockExecutor(executeBlock);
-
-/**
- * Check if AWK output buffer has exceeded the maximum size.
- * Throws ExecutionLimitError if the limit is set and exceeded.
- */
-function checkAwkOutputSize(ctx: AwkRuntimeContext): void {
-  if (ctx.maxOutputSize > 0 && ctx.output.length > ctx.maxOutputSize) {
-    throw new ExecutionLimitError(
-      `awk: output size limit exceeded (${ctx.maxOutputSize} bytes)`,
-      "string_length",
-      ctx.output,
-    );
-  }
-}
 
 function assertAwkDefenseContext(ctx: AwkRuntimeContext, phase: string): void {
   assertDefenseContext(ctx.requireDefenseContext, "awk", phase);
@@ -225,14 +212,9 @@ async function executePrint(
   }
   const text = values.join(ctx.OFS) + ctx.ORS;
 
-  if (output) {
-    await withDefenseContext(ctx, "print redirection write", () =>
-      writeToFile(ctx, output.redirect, output.file, text),
-    );
-  } else {
-    ctx.output += text;
-    checkAwkOutputSize(ctx);
-  }
+  await withDefenseContext(ctx, "print output", () =>
+    printText(ctx, text, output),
+  );
 }
 
 /**
@@ -265,76 +247,27 @@ async function executePrintf(
       : undefined;
   const text = formatPrintf(formatStr, values, remainingOutput);
 
-  if (output) {
-    await withDefenseContext(ctx, "printf redirection write", () =>
-      writeToFile(ctx, output.redirect, output.file, text),
-    );
-  } else {
-    ctx.output += text;
-    checkAwkOutputSize(ctx);
-  }
+  await withDefenseContext(ctx, "printf output", () =>
+    printText(ctx, text, output),
+  );
 }
 
-/**
- * Write text to a file.
- */
-async function writeToFile(
+/** Print to the standard output, or to the file of > or >>. */
+async function printText(
   ctx: AwkRuntimeContext,
-  redirect: ">" | ">>",
-  fileExpr: AwkExpr,
   text: string,
+  output?: { redirect: ">" | ">>"; file: AwkExpr },
 ): Promise<void> {
-  assertAwkDefenseContext(ctx, "file write execution");
-  const fs = ctx.fs;
-  if (!fs || !ctx.cwd) {
-    // No filesystem access - just append to output
-    ctx.output += text;
-    checkAwkOutputSize(ctx);
+  if (!output) {
+    writeStdout(ctx, text);
     return;
   }
-
-  const filename = toAwkString(
+  const name = toAwkString(
     await withDefenseContext(ctx, "redirection filename evaluation", () =>
-      evalExpr(ctx, fileExpr),
+      evalExpr(ctx, output.file),
     ),
   );
-  const textBytes = utf8ByteLength(text);
-  if (
-    ctx.maxOutputSize > 0 &&
-    textBytes > ctx.maxOutputSize - ctx.fileWriteBytes
-  ) {
-    throw new ExecutionLimitError(
-      `awk: output size limit exceeded (${ctx.maxOutputSize} bytes)`,
-      "output_size",
-    );
-  }
-  ctx.fileWriteBytes += textBytes;
-  const filePath = fs.resolvePath(ctx.cwd, filename);
-
-  if (redirect === ">") {
-    // Overwrite mode: first write clears file, subsequent writes append
-    if (!ctx.openedFiles.has(filePath)) {
-      // First write - overwrite (write empty first, then append)
-      await withDefenseContext(ctx, "redirection overwrite write", () =>
-        fs.writeFile(filePath, text),
-      );
-      ctx.openedFiles.add(filePath);
-    } else {
-      // Subsequent write - append
-      await withDefenseContext(ctx, "redirection append write", () =>
-        fs.appendFile(filePath, text),
-      );
-    }
-  } else {
-    // Append mode: always append
-    if (!ctx.openedFiles.has(filePath)) {
-      // First time seeing this file in append mode
-      ctx.openedFiles.add(filePath);
-    }
-    await withDefenseContext(ctx, "redirection append mode write", () =>
-      fs.appendFile(filePath, text),
-    );
-  }
+  writeToFile(ctx, output.redirect, name, text);
 }
 
 /**

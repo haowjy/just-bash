@@ -18,6 +18,7 @@ import {
   splitFields,
   splitText,
 } from "./interpreter/fields.js";
+import { closeStream, flushOutputFiles } from "./interpreter/output.js";
 import type { AwkValue } from "./interpreter/types.js";
 
 /**
@@ -591,6 +592,25 @@ async function awkSrand(
   return seed;
 }
 
+// ─── Files ──────────────────────────────────────────────────────
+
+async function awkClose(
+  args: AwkExpr[],
+  ctx: AwkRuntimeContext,
+  evaluator: AwkEvaluator,
+): Promise<number> {
+  if (args.length === 0) return -1;
+  return closeStream(ctx, toAwkString(await evaluator.evalExpr(args[0])));
+}
+
+async function awkFflush(
+  _args: AwkExpr[],
+  ctx: AwkRuntimeContext,
+): Promise<number> {
+  await flushOutputFiles(ctx);
+  return 0;
+}
+
 // ─── Unsupported Functions ──────────────────────────────────────
 
 function unsupported(name: string, reason: string): AwkBuiltinFn {
@@ -1036,10 +1056,8 @@ export const awkBuiltins: Map<string, AwkBuiltinFn> = new Map([
       "shell execution not allowed in sandboxed environment",
     ),
   ],
-  // close() and fflush() are no-ops in our environment (no real file handles)
-  // Return 0 for success to allow programs that use them to work
-  ["close", () => 0],
-  ["fflush", () => 0],
+  ["close", awkClose],
+  ["fflush", awkFflush],
 
   // Unimplemented functions
   ["systime", unimplemented("systime")],

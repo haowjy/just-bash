@@ -25,11 +25,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
   // ============================================================
   // Tests that reference $0 or external state
   ["busybox-grep.tests:grep (exit success)", "references $0 script name"],
-  // Word boundary with just ^ - RE2 handles differently
-  [
-    "busybox-grep.tests:grep -w ^ doesn't hang",
-    "RE2 word boundary with bare anchor",
-  ],
 
   // ============================================================
   // GNU BRE tests - RE2 differences

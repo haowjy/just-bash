@@ -5,21 +5,31 @@
  */
 
 import { BoundedStringBuilder } from "../../bounded-builder.js";
-import { utf8ByteLength } from "../../encoding.js";
 import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import { ExecutionLimitError } from "../../interpreter/errors.js";
 import { createUserRegex, type UserRegex } from "../../regex/index.js";
 import type { AwkExpr } from "./ast.js";
 import type { AwkRuntimeContext } from "./interpreter/context.js";
+
 import {
-  ensureFieldCount,
+  getField,
   parseSeparator,
-  rebuildLine,
-  splitFields,
+  setField,
   splitText,
 } from "./interpreter/fields.js";
 import { closeStream, flushOutputFiles } from "./interpreter/output.js";
+import { toAwkString, toNumber } from "./interpreter/type-coercion.js";
+
 import type { AwkValue } from "./interpreter/types.js";
+import {
+  getArray,
+  getArrayElement,
+  getVariable,
+  resolveArrayName,
+  setArrayElement,
+  setVariable,
+} from "./interpreter/variables.js";
+import { DEFAULT_AWK_STRING_LIMIT, formatPrintf } from "./printf.js";
 
 /**
  * Interface for evaluating expressions (passed from interpreter)
@@ -33,21 +43,6 @@ export type AwkBuiltinFn = (
   ctx: AwkRuntimeContext,
   evaluator: AwkEvaluator,
 ) => AwkValue | Promise<AwkValue>;
-
-// Helper functions for type conversion
-function toNumber(val: AwkValue): number {
-  if (typeof val === "number") return val;
-  const n = parseFloat(val);
-  return Number.isNaN(n) ? 0 : n;
-}
-
-function toAwkString(val: AwkValue): string {
-  if (typeof val === "string") return val;
-  if (Number.isInteger(val)) return String(val);
-  return String(val);
-}
-
-const DEFAULT_AWK_STRING_LIMIT = 10 * 1024 * 1024;
 
 function createAwkStringBuilder(maxBytes: number): BoundedStringBuilder {
   return new BoundedStringBuilder(
@@ -78,6 +73,8 @@ function boundedRegexReplace(
   let replacements = 0;
   for (const match of regex.matchAll(target)) {
     const index = match.index ?? 0;
+    // An empty match right after another match does not count
+    if (match[0] === "" && index === cursor && matchNumber > 0) continue;
     matchNumber++;
     output.append(target.slice(cursor, index));
     if (shouldReplace(matchNumber)) {
@@ -103,68 +100,48 @@ async function extractPatternArg(
   if (arg.type === "regex") {
     return arg.pattern;
   }
-  let pattern = toAwkString(await evaluator.evalExpr(arg));
-  if (pattern.startsWith("/") && pattern.endsWith("/")) {
-    pattern = pattern.slice(1, -1);
-  }
-  return pattern;
+  return toAwkString(await evaluator.evalExpr(arg));
 }
 
-/**
- * Resolve a target variable name from a sub/gsub third argument.
- * Returns the variable name (e.g., "myvar", "$0", "$1").
- */
-async function resolveTargetName(
-  targetExpr: AwkExpr | undefined,
-  evaluator: AwkEvaluator,
-): Promise<string> {
-  if (!targetExpr) return "$0";
-  if (targetExpr.type === "variable") {
-    return targetExpr.name;
-  }
-  if (targetExpr.type === "field") {
-    const idx = Math.floor(
-      toNumber(await evaluator.evalExpr(targetExpr.index)),
-    );
-    return `$${idx}`;
-  }
-  return "$0";
+/** What sub and gsub change: a variable, a field, an array element or $0. */
+interface SubTarget {
+  value: AwkValue;
+  assign: (value: string) => void;
 }
 
-/**
- * Get the current value of a target variable.
- */
-function getTargetValue(targetName: string, ctx: AwkRuntimeContext): string {
-  if (targetName === "$0") {
-    return ctx.line;
-  }
-  if (targetName.startsWith("$")) {
-    const idx = Number(targetName.slice(1)) - 1;
-    return ctx.fields[idx] || "";
-  }
-  return toAwkString(ctx.vars[targetName] ?? "");
-}
-
-/**
- * Apply a new value to a target variable, updating $0 and fields as needed.
- */
-function applyTargetValue(
-  targetName: string,
-  newValue: string,
+async function resolveSubTarget(
+  target: AwkExpr | undefined,
   ctx: AwkRuntimeContext,
-): void {
-  if (targetName === "$0") {
-    ctx.line = newValue;
-    ctx.fields = splitFields(ctx, newValue);
-    ctx.NF = ctx.fields.length;
-  } else if (targetName.startsWith("$")) {
-    const idx = Number(targetName.slice(1)) - 1;
-    ensureFieldCount(ctx, idx + 1);
-    ctx.fields[idx] = newValue;
-    ctx.NF = ctx.fields.length;
-    rebuildLine(ctx);
-  } else {
-    ctx.vars[targetName] = newValue;
+  evaluator: AwkEvaluator,
+): Promise<SubTarget> {
+  if (!target) {
+    return { value: ctx.line, assign: (value) => setField(ctx, 0, value) };
+  }
+  switch (target.type) {
+    case "variable":
+      return {
+        value: getVariable(ctx, target.name),
+        assign: (value) => setVariable(ctx, target.name, value),
+      };
+    case "field": {
+      const index = Math.floor(
+        toNumber(await evaluator.evalExpr(target.index)),
+      );
+      return {
+        value: getField(ctx, index),
+        assign: (value) => setField(ctx, index, value),
+      };
+    }
+    case "array_access": {
+      const key = toAwkString(await evaluator.evalExpr(target.key));
+      return {
+        value: getArrayElement(ctx, target.array, key),
+        assign: (value) => setArrayElement(ctx, target.array, key, value),
+      };
+    }
+    default:
+      // The changed text of any other expression has nowhere to go
+      return { value: await evaluator.evalExpr(target), assign: () => {} };
   }
 }
 
@@ -178,7 +155,10 @@ async function awkLength(
   if (args.length === 0) {
     return ctx.line.length;
   }
-  const str = toAwkString(await evaluator.evalExpr(args[0]));
+  const [arg] = args;
+  const elements = arg.type === "variable" && getArray(ctx, arg.name);
+  if (elements) return Object.keys(elements).length;
+  const str = toAwkString(await evaluator.evalExpr(arg));
   return str.length;
 }
 
@@ -222,7 +202,7 @@ async function awkSplit(
   if (arrayExpr.type !== "variable") {
     return 0;
   }
-  const arrayName = arrayExpr.name;
+  const arrayName = resolveArrayName(ctx, arrayExpr.name);
 
   let sep = ctx.fieldSep;
   if (args.length >= 3) {
@@ -254,65 +234,42 @@ async function awkSplit(
   return parts.length;
 }
 
-async function awkSub(
+async function substitute(
   args: AwkExpr[],
   ctx: AwkRuntimeContext,
   evaluator: AwkEvaluator,
+  shouldReplace: (matchNumber: number) => boolean,
 ): Promise<number> {
   if (args.length < 2) return 0;
 
   const pattern = await extractPatternArg(args[0], evaluator);
   const replacement = toAwkString(await evaluator.evalExpr(args[1]));
-  const targetName = await resolveTargetName(args[2], evaluator);
-  const target = getTargetValue(targetName, ctx);
+  const target = await resolveSubTarget(args[2], ctx, evaluator);
 
   try {
     const regex = createUserRegex(pattern, "g");
-    const replaced = boundedRegexReplace(
-      target,
+    const { value, replacements } = boundedRegexReplace(
+      toAwkString(target.value),
       regex,
-      (matchNumber) => matchNumber === 1,
+      shouldReplace,
       (match) =>
         createSubReplacement(replacement, match[0], awkStringLimit(ctx)),
       awkStringLimit(ctx),
     );
-    applyTargetValue(targetName, replaced.value, ctx);
-    return replaced.replacements;
+    // Assigning a field rebuilds $0, so only do it when the field changed
+    if (replacements > 0) target.assign(value);
+    return replacements;
   } catch (error) {
     rethrowFatalExecutionError(error);
     return 0;
   }
 }
 
-async function awkGsub(
-  args: AwkExpr[],
-  ctx: AwkRuntimeContext,
-  evaluator: AwkEvaluator,
-): Promise<number> {
-  if (args.length < 2) return 0;
+const awkSub: AwkBuiltinFn = (args, ctx, evaluator) =>
+  substitute(args, ctx, evaluator, (matchNumber) => matchNumber === 1);
 
-  const pattern = await extractPatternArg(args[0], evaluator);
-  const replacement = toAwkString(await evaluator.evalExpr(args[1]));
-  const targetName = await resolveTargetName(args[2], evaluator);
-  const target = getTargetValue(targetName, ctx);
-
-  try {
-    const regex = createUserRegex(pattern, "g");
-    const replaced = boundedRegexReplace(
-      target,
-      regex,
-      () => true,
-      (match) =>
-        createSubReplacement(replacement, match[0], awkStringLimit(ctx)),
-      awkStringLimit(ctx),
-    );
-    applyTargetValue(targetName, replaced.value, ctx);
-    return replaced.replacements;
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    return 0;
-  }
-}
+const awkGsub: AwkBuiltinFn = (args, ctx, evaluator) =>
+  substitute(args, ctx, evaluator, () => true);
 
 function createSubReplacement(
   replacement: string,
@@ -331,7 +288,8 @@ function createSubReplacement(
         result.append("\\");
         i += 2;
       } else {
-        result.append(replacement[i + 1]);
+        // The backslash of any other escape stays
+        result.append(replacement.slice(i, i + 2));
         i += 2;
       }
     } else if (replacement[i] === "&") {
@@ -515,7 +473,7 @@ async function awkInt(
   evaluator: AwkEvaluator,
 ): Promise<number> {
   if (args.length === 0) return 0;
-  return Math.floor(toNumber(await evaluator.evalExpr(args[0])));
+  return Math.trunc(toNumber(await evaluator.evalExpr(args[0])));
 }
 
 async function awkSqrt(
@@ -623,402 +581,6 @@ function unimplemented(name: string): AwkBuiltinFn {
   return () => {
     throw new Error(`function '${name}()' is not implemented`);
   };
-}
-
-// ─── Printf Formatting ──────────────────────────────────────────
-
-const MAX_PRINTF_WIDTH = 10000;
-
-export function formatPrintf(
-  format: string,
-  values: AwkValue[],
-  maxBytes: number = DEFAULT_AWK_STRING_LIMIT,
-): string {
-  let valueIdx = 0;
-  let result = "";
-  let resultBytes = 0;
-  let i = 0;
-  const maxFieldWidth = Math.min(MAX_PRINTF_WIDTH, maxBytes);
-  const append = (value: string): void => {
-    const bytes = utf8ByteLength(value);
-    if (bytes > maxBytes - resultBytes) {
-      throw new ExecutionLimitError(
-        `formatted string size limit exceeded (${maxBytes} bytes)`,
-        "string_length",
-      );
-    }
-    result += value;
-    resultBytes += bytes;
-  };
-
-  while (i < format.length) {
-    if (format[i] === "%" && i + 1 < format.length) {
-      let j = i + 1;
-      let flags = "";
-      let width = "";
-      let precision = "";
-      let positionalIdx: number | undefined;
-
-      // Check for positional argument: %n$ where n is a number
-      const posStart = j;
-      while (j < format.length && /\d/.test(format[j])) {
-        j++;
-      }
-      if (j > posStart && format[j] === "$") {
-        // Found positional argument like %2$
-        positionalIdx = parseInt(format.substring(posStart, j), 10) - 1; // Convert to 0-based
-        j++; // Skip the $
-      } else {
-        // Not positional, reset j
-        j = posStart;
-      }
-
-      // Skip length modifiers (l, ll, z, j, h, hh) - they're ignored in AWK but shouldn't break parsing
-      const skipLengthMods = () => {
-        if (j < format.length) {
-          // Check for hh or ll first (2-char modifiers)
-          if (
-            j + 1 < format.length &&
-            ((format[j] === "h" && format[j + 1] === "h") ||
-              (format[j] === "l" && format[j + 1] === "l"))
-          ) {
-            j += 2;
-            return;
-          }
-          // Check for single-char modifiers
-          if (/[lzjh]/.test(format[j])) {
-            j++;
-          }
-        }
-      };
-
-      while (j < format.length && /[-+ #0]/.test(format[j])) {
-        flags += format[j++];
-      }
-
-      // Handle * for width
-      if (format[j] === "*") {
-        const widthVal = values[valueIdx++];
-        const w = widthVal !== undefined ? Math.floor(Number(widthVal)) : 0;
-        if (!Number.isFinite(w) || !Number.isSafeInteger(w)) {
-          throw new ExecutionLimitError(
-            `printf width limit exceeded (${maxFieldWidth} bytes)`,
-            "string_length",
-          );
-        }
-        if (w < 0) {
-          flags += "-";
-          width = String(-w);
-        } else {
-          width = String(w);
-        }
-        j++;
-      } else {
-        while (j < format.length && /\d/.test(format[j])) {
-          width += format[j++];
-        }
-      }
-      if (width && parseInt(width, 10) > maxFieldWidth) {
-        throw new ExecutionLimitError(
-          `printf width limit exceeded (${maxFieldWidth} bytes)`,
-          "string_length",
-        );
-      }
-
-      if (format[j] === ".") {
-        j++;
-        // Handle * for precision
-        if (format[j] === "*") {
-          const precVal = values[valueIdx++];
-          const parsedPrecision =
-            precVal !== undefined ? Math.floor(Number(precVal)) : 0;
-          if (
-            !Number.isFinite(parsedPrecision) ||
-            !Number.isSafeInteger(parsedPrecision)
-          ) {
-            throw new ExecutionLimitError(
-              `printf precision limit exceeded (${maxFieldWidth} bytes)`,
-              "string_length",
-            );
-          }
-          precision = parsedPrecision < 0 ? "" : String(parsedPrecision);
-          j++;
-        } else {
-          while (j < format.length && /\d/.test(format[j])) {
-            precision += format[j++];
-          }
-        }
-        if (precision && parseInt(precision, 10) > maxFieldWidth) {
-          throw new ExecutionLimitError(
-            `printf precision limit exceeded (${maxFieldWidth} bytes)`,
-            "string_length",
-          );
-        }
-      }
-
-      // Skip length modifiers before the specifier
-      skipLengthMods();
-
-      const spec = format[j];
-      // Use positional index if specified, otherwise use sequential index
-      const valIdx = positionalIdx !== undefined ? positionalIdx : valueIdx;
-      const val = values[valIdx];
-
-      switch (spec) {
-        case "s": {
-          let str = val !== undefined ? String(val) : "";
-          if (precision) {
-            str = str.substring(0, parseInt(precision, 10));
-          }
-          if (width) {
-            const w = parseInt(width, 10);
-            if (flags.includes("-")) {
-              str = str.padEnd(w);
-            } else {
-              str = str.padStart(w);
-            }
-          }
-          append(str);
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "d":
-        case "i": {
-          let num = val !== undefined ? Math.floor(Number(val)) : 0;
-          if (Number.isNaN(num)) num = 0;
-          const isNegative = num < 0;
-          let digits = Math.abs(num).toString();
-
-          // Precision for integers means minimum number of digits (zero-padded)
-          if (precision) {
-            const prec = parseInt(precision, 10);
-            digits = digits.padStart(prec, "0");
-          }
-
-          // Add sign
-          let sign = "";
-          if (isNegative) {
-            sign = "-";
-          } else if (flags.includes("+")) {
-            sign = "+";
-          } else if (flags.includes(" ")) {
-            sign = " ";
-          }
-
-          let str = sign + digits;
-
-          if (width) {
-            const w = parseInt(width, 10);
-            if (flags.includes("-")) {
-              str = str.padEnd(w);
-            } else if (flags.includes("0") && !precision) {
-              // Zero-padding only applies when no precision is specified
-              str = sign + digits.padStart(w - sign.length, "0");
-            } else {
-              str = str.padStart(w);
-            }
-          }
-          append(str);
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "f": {
-          let num = val !== undefined ? Number(val) : 0;
-          if (Number.isNaN(num)) num = 0;
-          const prec = precision ? parseInt(precision, 10) : 6;
-          if (prec > 100) {
-            throw new ExecutionLimitError(
-              "printf floating-point precision limit exceeded (100 digits)",
-              "string_length",
-            );
-          }
-          let str = num.toFixed(prec);
-          if (width) {
-            const w = parseInt(width, 10);
-            if (flags.includes("-")) {
-              str = str.padEnd(w);
-            } else {
-              str = str.padStart(w);
-            }
-          }
-          append(str);
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "e":
-        case "E": {
-          let num = val !== undefined ? Number(val) : 0;
-          if (Number.isNaN(num)) num = 0;
-          const prec = precision ? parseInt(precision, 10) : 6;
-          if (prec > 100) {
-            throw new ExecutionLimitError(
-              "printf floating-point precision limit exceeded (100 digits)",
-              "string_length",
-            );
-          }
-          let str = num.toExponential(prec);
-          if (spec === "E") str = str.toUpperCase();
-          if (width) {
-            const w = parseInt(width, 10);
-            if (flags.includes("-")) {
-              str = str.padEnd(w);
-            } else {
-              str = str.padStart(w);
-            }
-          }
-          append(str);
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "g":
-        case "G": {
-          let num = val !== undefined ? Number(val) : 0;
-          if (Number.isNaN(num)) num = 0;
-          const prec = precision ? parseInt(precision, 10) : 6;
-          if (prec > 100) {
-            throw new ExecutionLimitError(
-              "printf floating-point precision limit exceeded (100 digits)",
-              "string_length",
-            );
-          }
-          const exp = num !== 0 ? Math.floor(Math.log10(Math.abs(num))) : 0;
-          let str: string;
-          if (num === 0) {
-            str = "0";
-          } else if (exp < -4 || exp >= prec) {
-            str = num.toExponential(prec - 1);
-            if (spec === "G") str = str.toUpperCase();
-          } else {
-            str = num.toPrecision(prec);
-          }
-          // Remove trailing zeros after decimal point, but keep at least one digit
-          // Must not match standalone "0" (which has no decimal point)
-          if (str.includes(".")) {
-            str = str.replace(/\.?0+$/, "").replace(/\.?0+e/, "e");
-          }
-          if (str.includes("e")) {
-            str = str.replace(/\.?0+e/, "e");
-          }
-          if (width) {
-            const w = parseInt(width, 10);
-            if (flags.includes("-")) {
-              str = str.padEnd(w);
-            } else {
-              str = str.padStart(w);
-            }
-          }
-          append(str);
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "x":
-        case "X": {
-          let num = val !== undefined ? Math.floor(Number(val)) : 0;
-          if (Number.isNaN(num)) num = 0;
-          let digits = Math.abs(num).toString(16);
-          if (spec === "X") digits = digits.toUpperCase();
-
-          // Precision for hex means minimum number of digits (zero-padded)
-          if (precision) {
-            const prec = parseInt(precision, 10);
-            digits = digits.padStart(prec, "0");
-          }
-
-          const sign = num < 0 ? "-" : "";
-          let str = sign + digits;
-
-          if (width) {
-            const w = parseInt(width, 10);
-            if (flags.includes("-")) {
-              str = str.padEnd(w);
-            } else if (flags.includes("0") && !precision) {
-              str = sign + digits.padStart(w - sign.length, "0");
-            } else {
-              str = str.padStart(w);
-            }
-          }
-          append(str);
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "o": {
-          let num = val !== undefined ? Math.floor(Number(val)) : 0;
-          if (Number.isNaN(num)) num = 0;
-          let digits = Math.abs(num).toString(8);
-
-          // Precision for octal means minimum number of digits (zero-padded)
-          if (precision) {
-            const prec = parseInt(precision, 10);
-            digits = digits.padStart(prec, "0");
-          }
-
-          const sign = num < 0 ? "-" : "";
-          let str = sign + digits;
-
-          if (width) {
-            const w = parseInt(width, 10);
-            if (flags.includes("-")) {
-              str = str.padEnd(w);
-            } else if (flags.includes("0") && !precision) {
-              str = sign + digits.padStart(w - sign.length, "0");
-            } else {
-              str = str.padStart(w);
-            }
-          }
-          append(str);
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "c": {
-          if (typeof val === "number") {
-            append(String.fromCharCode(val));
-          } else {
-            append(String(val ?? "").charAt(0) || "");
-          }
-          if (positionalIdx === undefined) valueIdx++;
-          break;
-        }
-
-        case "%":
-          append("%");
-          break;
-
-        default:
-          append(format.substring(i, j + 1));
-      }
-      i = j + 1;
-    } else if (format[i] === "\\" && i + 1 < format.length) {
-      const esc = format[i + 1];
-      switch (esc) {
-        case "n":
-          append("\n");
-          break;
-        case "t":
-          append("\t");
-          break;
-        case "r":
-          append("\r");
-          break;
-        case "\\":
-          append("\\");
-          break;
-        default:
-          append(esc);
-      }
-      i += 2;
-    } else {
-      append(format[i++]);
-    }
-  }
-
-  return result;
 }
 
 // ─── Built-in Function Registry ─────────────────────────────────

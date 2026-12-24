@@ -24,6 +24,7 @@ import type {
 import { hasHelpFlag, showHelp, unknownOption } from "../help.js";
 import { utf8ByteLength } from "../printf/escapes.js";
 import type { AwkProgram } from "./ast.js";
+import { unescapeString } from "./escapes.js";
 import {
   type AwkFileSystem,
   AwkInterpreter,
@@ -75,10 +76,10 @@ export const awkCommand2: RuntimeCommand = {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (arg === "-F" && i + 1 < args.length) {
-        assignments.push(["FS", processEscapes(args[++i])]);
+        assignments.push(["FS", unescapeString(args[++i])]);
         programIdx = i + 1;
       } else if (arg.startsWith("-F")) {
-        assignments.push(["FS", processEscapes(arg.slice(2))]);
+        assignments.push(["FS", unescapeString(arg.slice(2))]);
         programIdx = i + 1;
       } else if (arg === "-v" && i + 1 < args.length) {
         const assignment = args[++i];
@@ -86,7 +87,7 @@ export const awkCommand2: RuntimeCommand = {
         if (eqIdx > 0) {
           assignments.push([
             assignment.slice(0, eqIdx),
-            processEscapes(assignment.slice(eqIdx + 1)),
+            unescapeString(assignment.slice(eqIdx + 1)),
           ]);
         }
         programIdx = i + 1;
@@ -177,14 +178,15 @@ export const awkCommand2: RuntimeCommand = {
     // ARGV[0] is "awk", ARGV[1..n] are the input files
     runtimeCtx.ARGC = files.length + 1;
     // Use null-prototype to prevent prototype pollution
-    runtimeCtx.ARGV = Object.create(null);
-    runtimeCtx.ARGV["0"] = "awk";
+    const argv: Record<string, string> = Object.create(null);
+    argv["0"] = "awk";
     for (let i = 0; i < files.length; i++) {
-      runtimeCtx.ARGV[String(i + 1)] = files[i];
+      argv[String(i + 1)] = files[i];
     }
+    runtimeCtx.arrays.ARGV = argv;
 
     // Set up ENVIRON from shell environment (null-prototype prevents prototype pollution)
-    runtimeCtx.ENVIRON = mapToRecord(ctx.env);
+    runtimeCtx.arrays.ENVIRON = mapToRecord(ctx.env);
 
     // Create interpreter
     const interp = new AwkInterpreter(runtimeCtx);
@@ -248,7 +250,7 @@ export const awkCommand2: RuntimeCommand = {
           );
           return true;
         }
-        setVariable(runtimeCtx, assignment[1], processEscapes(assignment[2]));
+        setVariable(runtimeCtx, assignment[1], unescapeString(assignment[2]));
       }
       if (sawFile) return false;
       await withDefenseContext("standard input opening", () =>
@@ -367,18 +369,6 @@ class InputFileError extends Error {
   constructor(readonly file: string) {
     super("input file cannot be read");
   }
-}
-
-function processEscapes(str: string): string {
-  return str
-    .replace(/\\t/g, "\t")
-    .replace(/\\n/g, "\n")
-    .replace(/\\r/g, "\r")
-    .replace(/\\b/g, "\b")
-    .replace(/\\f/g, "\f")
-    .replace(/\\a/g, "\x07") // bell
-    .replace(/\\v/g, "\v")
-    .replace(/\\\\/g, "\\");
 }
 
 import type { CommandFuzzInfo } from "../fuzz-flags-types.js";

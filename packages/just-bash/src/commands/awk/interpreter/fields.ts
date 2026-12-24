@@ -52,7 +52,7 @@ export function splitText(
  * Stops one field past maxArrayElements so oversized records are rejected
  * without materializing every field.
  */
-export function splitFields(ctx: AwkRuntimeContext, line: string): string[] {
+function splitFields(ctx: AwkRuntimeContext, line: string): string[] {
   const max = ctx.maxArrayElements;
   // String.prototype.split treats its limit as a uint32, so leave huge or
   // unlimited maxima unbounded rather than letting them wrap

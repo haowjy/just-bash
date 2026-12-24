@@ -184,7 +184,7 @@ describe("AWK prospective allocation limits", () => {
   it("does not wrap huge sub/gsub field targets onto $1", async () => {
     const bash = new Bash({ executionLimits: { maxArrayElements: 10 } });
     const result = await bash.exec(
-      `echo a b | awk '{ sub(/a/, "x", $(1e21)) }'`,
+      `echo a b | awk '{ sub(/^/, "x", $(1e21)) }'`,
     );
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("awk: field count limit exceeded (10)\n");

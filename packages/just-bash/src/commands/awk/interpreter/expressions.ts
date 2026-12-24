@@ -34,9 +34,11 @@ import {
 } from "./type-coercion.js";
 import type { AwkValue } from "./types.js";
 import {
+  deleteArray,
   getArrayElement,
   getVariable,
   hasArrayElement,
+  resolveArrayName,
   setArrayElement,
   setVariable,
 } from "./variables.js";
@@ -432,36 +434,38 @@ async function callUserFunction(
     );
   }
 
-  // Save only parameter variables (they are local in AWK)
-  // Use null-prototype to prevent prototype pollution via user-controlled param names
-  const savedParams: Record<string, AwkValue | undefined> = Object.create(null);
-  for (const param of func.params) {
-    savedParams[param] = ctx.vars[param];
+  // Evaluate every argument before setting any parameter: the caller may use
+  // the same names.
+  const params: Array<{ name: string; value: AwkValue; array: string }> = [];
+  const localArrays: string[] = [];
+  for (let i = 0; i < func.params.length; i++) {
+    const name = func.params[i];
+    const arg: AwkExpr | undefined = args[i];
+    const value = arg
+      ? await withDefenseContext(ctx, "user function argument evaluation", () =>
+          evalExpr(ctx, arg),
+        )
+      : "";
+    let array: string;
+    if (arg?.type === "variable") {
+      // Arrays are passed by reference
+      array = resolveArrayName(ctx, arg.name);
+    } else {
+      // An array of this call only. The space keeps it out of a program's reach.
+      array = `${name} ${ctx.currentRecursionDepth}`;
+      localArrays.push(array);
+    }
+    params.push({ name, value, array });
   }
 
-  // Track array aliases we create (to clean up later)
-  const createdAliases: string[] = [];
-
-  // Set up parameters
-  for (let i = 0; i < func.params.length; i++) {
-    const param = func.params[i];
-    if (i < args.length) {
-      const arg = args[i];
-      // If argument is a simple variable, set up an array alias
-      // This allows arrays to be passed by reference
-      if (arg.type === "variable") {
-        ctx.arrayAliases.set(param, arg.name);
-        createdAliases.push(param);
-      }
-      const value = await withDefenseContext(
-        ctx,
-        "user function argument evaluation",
-        () => evalExpr(ctx, arg),
-      );
-      ctx.vars[param] = value;
-    } else {
-      ctx.vars[param] = "";
-    }
+  const savedParams = params.map(({ name }) => ({
+    name,
+    value: ctx.vars[name],
+    array: ctx.arrayAliases.get(name),
+  }));
+  for (const { name, value, array } of params) {
+    ctx.vars[name] = value;
+    ctx.arrayAliases.set(name, array);
   }
 
   // Execute function body
@@ -477,19 +481,13 @@ async function callUserFunction(
 
   const result = ctx.returnValue ?? "";
 
-  // Restore only parameter variables
-  for (const param of func.params) {
-    if (savedParams[param] !== undefined) {
-      ctx.vars[param] = savedParams[param];
-    } else {
-      delete ctx.vars[param];
-    }
+  for (const { name, value, array } of savedParams) {
+    if (value !== undefined) ctx.vars[name] = value;
+    else delete ctx.vars[name];
+    if (array !== undefined) ctx.arrayAliases.set(name, array);
+    else ctx.arrayAliases.delete(name);
   }
-
-  // Clean up array aliases we created
-  for (const alias of createdAliases) {
-    ctx.arrayAliases.delete(alias);
-  }
+  for (const array of localArrays) deleteArray(ctx, array);
 
   ctx.hasReturn = false;
   ctx.returnValue = undefined;

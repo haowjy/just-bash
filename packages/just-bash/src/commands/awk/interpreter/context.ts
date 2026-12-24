@@ -34,18 +34,13 @@ export interface AwkRuntimeContext {
   fields: string[];
   line: string;
 
-  // User variables and arrays
+  // User variables, and arrays with ARGV and ENVIRON among them
   vars: Record<string, AwkValue>;
   arrays: Record<string, Record<string, AwkValue>>;
-  // Array aliases for function parameter passing (parameter name → original name)
+  // While a function runs, the array each of its parameters stands for
   arrayAliases: Map<string, string>;
 
-  // ARGC/ARGV for command line arguments
   ARGC: number;
-  ARGV: Record<string, string>;
-
-  // ENVIRON for environment variables
-  ENVIRON: Record<string, string>;
 
   // User-defined functions (from AST)
   functions: Map<string, AwkFunctionDef>;
@@ -163,8 +158,6 @@ export function createRuntimeContext(
     arrayAliases: new Map(),
 
     ARGC: 0,
-    ARGV: Object.create(null) as Record<string, string>,
-    ENVIRON: Object.create(null) as Record<string, string>,
 
     functions: new Map(),
     getlineCommandStreams: new Map(),

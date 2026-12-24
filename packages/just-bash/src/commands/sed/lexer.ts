@@ -409,55 +409,64 @@ export class SedLexer {
    */
   private readRegex(delimiter: string): string | null {
     let pattern = "";
-    let inBracket = false;
     while (this.pos < this.input.length) {
       const ch = this.peek();
-
-      // Check for end of pattern (delimiter outside brackets)
-      if (ch === delimiter && !inBracket) {
+      if (ch === delimiter || ch === "\n") {
         break;
       }
-
-      if (ch === "\\") {
-        this.advance(); // consume backslash
-        if (this.pos < this.input.length && this.peek() !== "\n") {
-          const escaped = this.peek();
-          // Only convert escaped delimiter to literal outside of bracket expressions
-          // Inside brackets, keep the backslash for BRE escape sequences
-          if (escaped === delimiter && !inBracket) {
-            // Escaped delimiter becomes literal delimiter in pattern
-            pattern += this.advance();
-          } else {
-            // Keep backslash + escaped char for other escapes
-            pattern += "\\";
-            pattern += this.advance();
-          }
-        } else {
-          pattern += "\\";
-        }
-      } else if (ch === "\n") {
-        break;
-      } else if (ch === "[" && !inBracket) {
-        inBracket = true;
-        pattern += this.advance();
-        // Handle negation and literal ] at start of bracket
-        if (this.peek() === "^") {
-          pattern += this.advance();
-        }
-        if (this.peek() === "]") {
-          pattern += this.advance(); // ] at start is literal
-        }
-      } else if (ch === "]" && inBracket) {
-        inBracket = false;
+      if (ch === "[") {
+        pattern += this.readBracketExpression();
+        continue;
+      }
+      this.advance();
+      if (ch !== "\\") {
+        pattern += ch;
+      } else if (this.peek() === delimiter) {
         pattern += this.advance();
       } else {
-        pattern += this.advance();
+        pattern += "\\";
+        if (this.pos < this.input.length && this.peek() !== "\n") {
+          pattern += this.advance();
+        }
       }
     }
 
     if (this.peek() !== delimiter) return null;
     this.advance(); // skip delimiter
     return pattern;
+  }
+
+  /**
+   * Read [...], where the delimiter and backslashes are plain characters.
+   * Stops at a newline or the end if the bracket stays open.
+   */
+  private readBracketExpression(): string {
+    let text = this.advance(); // [
+    if (this.peek() === "^") {
+      text += this.advance();
+    }
+    if (this.peek() === "]") {
+      text += this.advance(); // ] at start is literal
+    }
+    while (this.pos < this.input.length && this.peek() !== "\n") {
+      const ch = this.advance();
+      text += ch;
+      if (ch === "]") break;
+      const kind = this.peek();
+      if (ch === "[" && (kind === ":" || kind === "." || kind === "=")) {
+        // [:class:], [.x.] and [=x=] end at their own ]
+        text += this.advance();
+        while (this.pos < this.input.length && this.peek() !== "\n") {
+          const inner = this.advance();
+          text += inner;
+          if (inner === kind && this.peek() === "]") {
+            text += this.advance();
+            break;
+          }
+        }
+      }
+    }
+    return text;
   }
 
   private readLabelDef(): SedToken {

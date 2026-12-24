@@ -15,6 +15,7 @@
  *   const internalRegex = /^[a-z]+$/;
  */
 
+export { translatePosixRegex } from "./posix-syntax.js";
 export {
   createUserRegex,
   DEFAULT_MAX_REGEX_PATTERN_LENGTH,

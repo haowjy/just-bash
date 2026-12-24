@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { Bash } from "../Bash.js";
 import { ExecutionLimitError } from "../interpreter/errors.js";
-import { DEFAULT_MAX_REGEX_PATTERN_LENGTH } from "../regex/index.js";
+import {
+  DEFAULT_MAX_REGEX_PATTERN_LENGTH,
+  translatePosixRegex,
+} from "../regex/index.js";
 import {
   computeChanges,
   DEFAULT_CONTEXT,
@@ -11,7 +14,6 @@ import {
 } from "./diff/format.js";
 import { GitignoreParser } from "./rg/gitignore.js";
 import { buildRegex } from "./search-engine/regex.js";
-import { breToEre, normalizeForJs } from "./sed/sed-regex.js";
 
 describe("command linear-time scanning and bounds", () => {
   describe("search-engine regex preprocessing", () => {
@@ -85,8 +87,9 @@ describe("command linear-time scanning and bounds", () => {
   describe("sed BRE/ERE regex preprocessing", () => {
     it("rejects oversized patterns before conversion", async () => {
       const oversized = `[${"[:".repeat(DEFAULT_MAX_REGEX_PATTERN_LENGTH)}`;
-      expect(() => breToEre(oversized)).toThrow(ExecutionLimitError);
-      expect(() => normalizeForJs(oversized)).toThrow(ExecutionLimitError);
+      expect(() => translatePosixRegex(oversized, false)).toThrow(
+        ExecutionLimitError,
+      );
 
       const env = new Bash({
         files: { "/input.txt": "hello\n" },
@@ -97,22 +100,22 @@ describe("command linear-time scanning and bounds", () => {
       expect(result.exitCode).toBe(ExecutionLimitError.EXIT_CODE);
     });
 
-    it("handles repeated unclosed POSIX class prefixes in breToEre in linear time", () => {
+    it("handles repeated unclosed POSIX class prefixes in linear time", () => {
       const unclosed = `[${"[:".repeat(6000)}`;
       const startUnclosed = performance.now();
-      const outUnclosed = breToEre(unclosed);
+      const outUnclosed = translatePosixRegex(unclosed, false);
       expect(performance.now() - startUnclosed).toBeLessThan(200);
       expect(outUnclosed).toBe(unclosed);
 
       const trailingClose = `[${"[:".repeat(6000)}:]]`;
       const startTrailing = performance.now();
-      breToEre(trailingClose);
+      translatePosixRegex(trailingClose, false);
       expect(performance.now() - startTrailing).toBeLessThan(200);
 
       // Valid standalone and embedded POSIX classes still convert accurately
-      expect(breToEre("[[:alpha:]]")).toBe("[a-zA-Z]");
-      expect(breToEre("[^[:digit:]]")).toBe("[^0-9]");
-      expect(breToEre("[a[:space:]b]")).toBe("[a \\t\\n\\r\\f\\vb]");
+      expect(translatePosixRegex("[[:alpha:]]", false)).toBe("[[:alpha:]]");
+      expect(translatePosixRegex("[^[:digit:]]", false)).toBe("[^[:digit:]]");
+      expect(translatePosixRegex("[a[:space:]b]", false)).toBe("[a[:space:]b]");
     });
   });
 

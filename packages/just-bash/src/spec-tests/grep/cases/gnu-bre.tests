@@ -44,14 +44,10 @@
 # SKIP: RE2 doesn't support backreferences
 0@^\(a\)\1b\(c\)*cd$@aabcccd
 0@a\(*\)b@a*b
-# SKIP: BRE \(**\) grouped literal ** not supported
 0@a\(**\)b@ab
-# SKIP: RE2 treats grouped *** differently than POSIX BRE
 2@a\(***\)b@BADRPT@TO CORRECT
 0@*a@*a
-# SKIP: BRE **a literal ** at start not supported
 0@**a@a
-# SKIP: RE2 treats *** at start differently than POSIX BRE
 2@***a@BADRPT@TO CORRECT
 0@a\{1\}b@ab
 0@a\{1,\}b@ab
@@ -60,7 +56,6 @@
 2@a\{1a@EBRACE
 # SKIP: RE2 treats malformed BRE brace as literal
 2@a\{1a\}@BADBR
-# SKIP: BRE literal \{,2\} pattern not implemented
 0@a\{,2\}@a\{,2\}
 # SKIP: BRE literal \{,\} pattern not implemented
 0@a\{,\}@a\{,\}

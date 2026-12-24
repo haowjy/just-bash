@@ -404,5 +404,17 @@ describe("sed regex patterns", () => {
       const result = await env.exec("sed 's/a[][]b/X/' /test.txt");
       expect(result.stdout).toBe("X\nX\n");
     });
+
+    // Expected output recorded from debian:bookworm
+    it.each([
+      ["echo 'a\\b' | sed 's/[\\]/-/;s/b/c/'", "a-c\n"],
+      ["echo 'a\\b' | sed 's|[\\]|/|g'", "a/b\n"],
+      ["echo 'a/b' | sed 's/[[:punct:]/]/-/g'", "a-b\n"],
+      ["echo 'a/b' | sed '/[\\]/d'", "a/b\n"],
+    ])("%s", async (command, stdout) => {
+      const result = await new Bash().exec(command);
+      expect(result.stdout).toBe(stdout);
+      expect(result.stderr).toBe("");
+    });
   });
 });

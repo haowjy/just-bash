@@ -1,6 +1,6 @@
 import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import { sanitizeErrorMessage } from "../../fs/sanitize-error.js";
-import { createUserRegex } from "../../regex/index.js";
+import { createUserRegex, translatePosixRegex } from "../../regex/index.js";
 import type {
   ExecResult,
   RuntimeCommand,
@@ -49,6 +49,17 @@ export const exprCommand: RuntimeCommand = {
     }
   },
 };
+
+/**
+ * Match a basic regex at the start of `text`: what its group matched, or else
+ * the number of characters.
+ */
+function matchStart(text: string, pattern: string): string {
+  const regex = createUserRegex(`^(?:${translatePosixRegex(pattern, false)})`);
+  const match = regex.match(text);
+  if (/\\\(/.test(pattern)) return match?.[1] ?? "";
+  return String(match ? Array.from(match[0]).length : 0);
+}
 
 function evaluateExpr(
   args: string[],
@@ -181,16 +192,7 @@ function evaluateExpr(
     while (i < args.length && args[i] === ":") {
       i++;
       const pattern = parsePrimary();
-      // Match from beginning of string
-      const regex = createUserRegex(`^${pattern}`);
-      const match = regex.match(left);
-      if (match) {
-        // If pattern has capturing group, return the captured string
-        // Otherwise return length of match
-        left = match[1] !== undefined ? match[1] : String(match[0].length);
-      } else {
-        left = "0";
-      }
+      left = matchStart(left, pattern);
     }
     return left;
   }
@@ -207,12 +209,7 @@ function evaluateExpr(
       i++;
       const str = parsePrimary();
       const pattern = parsePrimary();
-      const regex = createUserRegex(pattern);
-      const match = regex.match(str);
-      if (match) {
-        return match[1] !== undefined ? match[1] : String(match[0].length);
-      }
-      return "0";
+      return matchStart(str, pattern);
     }
 
     if (token === "substr") {

@@ -67,7 +67,9 @@ export function applyPatternRemoval(
     );
     // Prefix removal: greedy matches longest from start, non-greedy matches shortest
     try {
-      return createUserRegex(`^${regexStr}`, "s").replace(value, "");
+      return createUserRegex(`^${regexStr}`, "s", {
+        longestMatch: greedy,
+      }).replace(value, "");
     } catch (error) {
       rethrowFatalExecutionError(error);
       return value;

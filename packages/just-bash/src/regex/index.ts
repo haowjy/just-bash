@@ -24,5 +24,6 @@ export {
   type ReplaceCallback,
   UserRegex,
   type UserRegexLimits,
+  type UserRegexOptions,
 } from "./user-regex.js";
 export { WORD_END, WORD_START, wholeWords } from "./word-edges.js";

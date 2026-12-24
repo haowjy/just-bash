@@ -143,7 +143,9 @@ export async function handleArrayPatternReplacement(
   // Apply replacement to each element
   const replacedValues: string[] = [];
   try {
-    const re = createUserRegex(regexPattern, operation.all ? "g" : "");
+    const re = createUserRegex(regexPattern, operation.all ? "g" : "", {
+      longestMatch: true,
+    });
     for (const value of values) {
       replacedValues.push(re.replace(value, replacement));
     }

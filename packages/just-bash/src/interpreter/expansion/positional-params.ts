@@ -376,7 +376,9 @@ export async function handlePositionalPatternReplacement(
   const replacedParams: string[] = [];
   const replacedBytes = { value: 0 };
   try {
-    const re = createUserRegex(regexPattern, operation.all ? "g" : "");
+    const re = createUserRegex(regexPattern, operation.all ? "g" : "", {
+      longestMatch: true,
+    });
     for (const param of params) {
       // Count matches first and reject a conservative upper bound before the
       // regex engine constructs an amplified replacement string.

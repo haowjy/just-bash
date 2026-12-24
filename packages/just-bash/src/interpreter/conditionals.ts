@@ -128,7 +128,9 @@ export async function evaluateConditional(
             const nocasematch = ctx.state.shoptOptions.nocasematch;
             // Convert POSIX ERE syntax to JavaScript regex syntax
             const jsPattern = posixEreToJsRegex(right);
-            const regex = createUserRegex(jsPattern, nocasematch ? "i" : "");
+            const regex = createUserRegex(jsPattern, nocasematch ? "i" : "", {
+              longestMatch: true,
+            });
             const match = regex.match(left);
             // Always clear BASH_REMATCH first (bash clears it on failed match)
             clearArray(ctx, "BASH_REMATCH");

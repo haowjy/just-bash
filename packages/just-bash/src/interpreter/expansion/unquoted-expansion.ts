@@ -293,7 +293,9 @@ export async function handleUnquotedArrayPatternReplacement(
   const replacedValues: string[] = [];
   const replacedBytes = { value: 0 };
   try {
-    const re = createUserRegex(regexPattern, operation.all ? "g" : "");
+    const re = createUserRegex(regexPattern, operation.all ? "g" : "", {
+      longestMatch: true,
+    });
     for (const value of values) {
       pushExpansionValue(
         ctx,

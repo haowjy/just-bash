@@ -24,6 +24,15 @@ export interface UserRegexLimits {
   signal?: AbortSignal;
 }
 
+export interface UserRegexOptions extends UserRegexLimits {
+  /**
+   * Of the matches that start first, take the longest, as POSIX asks, and not
+   * the one whose alternative is written first, as Perl does. Lazy quantifiers
+   * then match as much as greedy ones.
+   */
+  longestMatch?: boolean;
+}
+
 /**
  * Type for replacement callback functions.
  * Matches the signature of String.prototype.replace callback.
@@ -109,16 +118,19 @@ function convertFlags(flags: string): number {
 }
 
 /**
- * Translate JavaScript Unicode/control escapes; RE2 owns the remaining syntax.
+ * Translate JavaScript Unicode/control escapes, and drop the backslash of an
+ * escaped character outside ASCII; RE2 owns the remaining syntax.
  * Translating the whole pattern would turn unsupported escapes (such as \8, \9,
  * \Z, \u, \c1) into literals. Escaped backslashes and quoted RE2 literals must
  * stay untouched.
  */
 function translatePattern(pattern: string): string {
   return pattern.replace(
-    /\\Q[\s\S]*?(?:\\E|$)|\\(?:(u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})|c[A-Za-z])|[\s\S])/g,
-    (token, translated: string | undefined) =>
-      translated === undefined ? token : RE2JS.translateRegExp(token),
+    /\\Q[\s\S]*?(?:\\E|$)|\\(?:(u(?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{4})|c[A-Za-z])|([^\x00-\x7f])|[\s\S])/g,
+    (token, translated: string | undefined, plain: string | undefined) =>
+      translated === undefined
+        ? (plain ?? token)
+        : RE2JS.translateRegExp(token),
   );
 }
 
@@ -132,8 +144,13 @@ const COMPILED_CACHE_MAX = 256;
 const COMPILED_CACHE_MAX_PATTERN_LENGTH = 1024;
 const compiledCache = new Map<string, RE2JS>();
 
-function compilePattern(pattern: string, flags: string): RE2JS {
+function compilePattern(
+  pattern: string,
+  flags: string,
+  longestMatch: boolean,
+): RE2JS {
   let re2Flags = convertFlags(flags);
+  if (longestMatch) re2Flags |= RE2JS.LONGEST_MATCH;
   if (looksBehindOnlyForWords(pattern)) re2Flags |= RE2JS.LOOKBEHINDS;
   if (pattern.length > COMPILED_CACHE_MAX_PATTERN_LENGTH) {
     return RE2JS.compile(translatePattern(pattern), re2Flags);
@@ -314,19 +331,19 @@ export class UserRegex implements RegexLike {
     return this._matcher;
   }
 
-  constructor(pattern: string, flags = "", limits: UserRegexLimits = {}) {
+  constructor(pattern: string, flags = "", options: UserRegexOptions = {}) {
     validateFlags(flags);
     this._pattern = pattern;
     this._flags = flags;
     this._global = flags.includes("g");
     this._ignoreCase = flags.includes("i");
     this._multiline = flags.includes("m");
-    this.maxResults = limits.maxResults ?? DEFAULT_MAX_REGEX_RESULTS;
+    this.maxResults = options.maxResults ?? DEFAULT_MAX_REGEX_RESULTS;
     this.maxOutputBytes =
-      limits.maxOutputBytes ?? DEFAULT_MAX_REGEX_OUTPUT_BYTES;
+      options.maxOutputBytes ?? DEFAULT_MAX_REGEX_OUTPUT_BYTES;
     this.maxPatternLength =
-      limits.maxPatternLength ?? DEFAULT_MAX_REGEX_PATTERN_LENGTH;
-    this.signal = limits.signal;
+      options.maxPatternLength ?? DEFAULT_MAX_REGEX_PATTERN_LENGTH;
+    this.signal = options.signal;
     if (
       !Number.isSafeInteger(this.maxResults) ||
       this.maxResults < 0 ||
@@ -345,7 +362,7 @@ export class UserRegex implements RegexLike {
     }
 
     try {
-      this._re2 = compilePattern(pattern, flags);
+      this._re2 = compilePattern(pattern, flags, options.longestMatch ?? false);
     } catch (e) {
       if (e instanceof RE2JSSyntaxException) {
         // Provide helpful error messages for unsupported RE2 features
@@ -788,15 +805,16 @@ export class UserRegex implements RegexLike {
  *
  * @param pattern - The regex pattern string
  * @param flags - Optional regex flags (g, i, m, s, u)
+ * @param options - Limits, and which of several matches to take
  * @returns A UserRegex instance
  * @throws Error if the pattern is invalid
  */
 export function createUserRegex(
   pattern: string,
   flags = "",
-  limits: UserRegexLimits = {},
+  options: UserRegexOptions = {},
 ): UserRegex {
-  return new UserRegex(pattern, flags, limits);
+  return new UserRegex(pattern, flags, options);
 }
 
 /**

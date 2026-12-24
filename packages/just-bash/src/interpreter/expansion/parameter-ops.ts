@@ -356,7 +356,7 @@ export async function handlePatternReplacement(
   const flags = operation.all ? "gs" : "s";
 
   try {
-    const re = createUserRegex(regex, flags);
+    const re = createUserRegex(regex, flags, { longestMatch: true });
     return applyPatternReplacementBounded(
       ctx,
       value,

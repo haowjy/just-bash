@@ -10,7 +10,9 @@ export function compileSedRegex(
   extended = false,
   flags = "",
 ): UserRegex {
-  return createUserRegex(translatePosixRegex(pattern, extended), flags);
+  return createUserRegex(translatePosixRegex(pattern, extended), flags, {
+    longestMatch: true,
+  });
 }
 
 /**

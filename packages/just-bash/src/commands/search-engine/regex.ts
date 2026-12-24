@@ -117,7 +117,9 @@ export function buildRegex(
     (options.multilineDotall ? "s" : "") +
     (needsUnicode ? "u" : "");
   return {
-    regex: createUserRegex(regexPattern, flags),
+    regex: createUserRegex(regexPattern, flags, {
+      longestMatch: options.mode !== "perl",
+    }),
     kResetGroup,
     preFilter: preFilter ?? undefined,
   };

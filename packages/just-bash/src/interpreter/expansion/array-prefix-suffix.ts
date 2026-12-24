@@ -359,7 +359,9 @@ export async function handleArrayPatternWithPrefixSuffix(
 
     // Apply replacement to each element
     try {
-      const re = createUserRegex(regexPattern, op.all ? "g" : "");
+      const re = createUserRegex(regexPattern, op.all ? "g" : "", {
+        longestMatch: true,
+      });
       values = values.map((value) => re.replace(value, replacement));
     } catch (error) {
       rethrowFatalExecutionError(error);

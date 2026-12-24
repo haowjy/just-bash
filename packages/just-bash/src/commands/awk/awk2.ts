@@ -181,14 +181,15 @@ export const awkCommand2: RuntimeCommand = {
     // ARGV[0] is "awk", ARGV[1..n] are the input files
     runtimeCtx.ARGC = files.length + 1;
     // Use null-prototype to prevent prototype pollution
-    runtimeCtx.ARGV = Object.create(null);
-    runtimeCtx.ARGV["0"] = "awk";
+    const argv: Record<string, string> = Object.create(null);
+    argv["0"] = "awk";
     for (let i = 0; i < files.length; i++) {
-      runtimeCtx.ARGV[String(i + 1)] = files[i];
+      argv[String(i + 1)] = files[i];
     }
+    runtimeCtx.arrays.ARGV = argv;
 
     // Set up ENVIRON from shell environment (null-prototype prevents prototype pollution)
-    runtimeCtx.ENVIRON = mapToRecord(ctx.env);
+    runtimeCtx.arrays.ENVIRON = mapToRecord(ctx.env);
 
     // Create interpreter
     const interp = new AwkInterpreter(runtimeCtx);

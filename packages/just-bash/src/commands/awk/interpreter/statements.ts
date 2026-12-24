@@ -15,7 +15,7 @@ import { formatPrintf } from "../builtins.js";
 import type { AwkRuntimeContext } from "./context.js";
 import { evalExpr, setBlockExecutor } from "./expressions.js";
 import { isTruthy, toAwkString, toNumber } from "./type-coercion.js";
-import { deleteArray, deleteArrayElement } from "./variables.js";
+import { deleteArray, deleteArrayElement, getArray } from "./variables.js";
 
 // Register the block executor with expressions module (for user function calls)
 setBlockExecutor(executeBlock);
@@ -516,7 +516,7 @@ async function executeForIn(
   stmt: { variable: string; array: string; body: AwkStmt },
 ): Promise<void> {
   assertAwkDefenseContext(ctx, "for-in execution");
-  const array = ctx.arrays[stmt.array];
+  const array = getArray(ctx, stmt.array);
   if (!array) return;
 
   for (const key of Object.keys(array)) {

@@ -105,41 +105,34 @@ export function setVariable(
   ctx.vars[name] = value;
 }
 
-/**
- * Resolve array name through aliases (for function parameter passing).
- */
-function resolveArrayName(ctx: AwkRuntimeContext, array: string): string {
-  // Follow alias chain to get the real array name
-  let resolved = array;
-  const seen = new Set<string>();
-  let alias = ctx.arrayAliases.get(resolved);
-  while (alias !== undefined && !seen.has(resolved)) {
-    seen.add(resolved);
-    resolved = alias;
-    alias = ctx.arrayAliases.get(resolved);
-  }
-  return resolved;
+/** The array a name stands for: a function's parameter stands for another. */
+export function resolveArrayName(
+  ctx: AwkRuntimeContext,
+  array: string,
+): string {
+  return ctx.arrayAliases.get(array) ?? array;
 }
 
 /**
- * Get an array element value.
+ * Get an array, or undefined when nothing was stored in it.
+ */
+export function getArray(
+  ctx: AwkRuntimeContext,
+  array: string,
+): Record<string, AwkValue> | undefined {
+  return ctx.arrays[resolveArrayName(ctx, array)];
+}
+
+/**
+ * Get an array element value. As in any awk, asking for one creates it.
  */
 export function getArrayElement(
   ctx: AwkRuntimeContext,
   array: string,
   key: string,
 ): AwkValue {
-  // Handle built-in ARGV array
-  if (array === "ARGV") {
-    return ctx.ARGV[key] ?? "";
-  }
-  // Handle built-in ENVIRON array
-  if (array === "ENVIRON") {
-    return ctx.ENVIRON[key] ?? "";
-  }
-  // Resolve aliases for function parameter passing
-  const resolvedArray = resolveArrayName(ctx, array);
-  return ctx.arrays[resolvedArray]?.[key] ?? "";
+  if (!hasArrayElement(ctx, array, key)) setArrayElement(ctx, array, key, "");
+  return getArray(ctx, array)?.[key] ?? "";
 }
 
 /**
@@ -151,13 +144,12 @@ export function setArrayElement(
   key: string,
   value: AwkValue,
 ): void {
-  // Resolve aliases for function parameter passing
-  const resolvedArray = resolveArrayName(ctx, array);
-  if (!ctx.arrays[resolvedArray]) {
+  const name = resolveArrayName(ctx, array);
+  if (!ctx.arrays[name]) {
     // Use null-prototype to prevent prototype pollution with user-controlled keys
-    ctx.arrays[resolvedArray] = Object.create(null);
+    ctx.arrays[name] = Object.create(null);
   }
-  if (!(key in ctx.arrays[resolvedArray])) {
+  if (!(key in ctx.arrays[name])) {
     if (ctx.arrayElementCount >= ctx.maxArrayElements) {
       throw new ExecutionLimitError(
         `array element limit exceeded (${ctx.maxArrayElements})`,
@@ -166,7 +158,7 @@ export function setArrayElement(
     }
     ctx.arrayElementCount++;
   }
-  ctx.arrays[resolvedArray][key] = value;
+  ctx.arrays[name][key] = value;
 }
 
 /**
@@ -177,15 +169,8 @@ export function hasArrayElement(
   array: string,
   key: string,
 ): boolean {
-  if (array === "ARGV") {
-    return ctx.ARGV[key] !== undefined;
-  }
-  if (array === "ENVIRON") {
-    return ctx.ENVIRON[key] !== undefined;
-  }
-  // Resolve aliases for function parameter passing
-  const resolvedArray = resolveArrayName(ctx, array);
-  return ctx.arrays[resolvedArray]?.[key] !== undefined;
+  const elements = getArray(ctx, array);
+  return elements !== undefined && key in elements;
 }
 
 /**
@@ -196,11 +181,10 @@ export function deleteArrayElement(
   array: string,
   key: string,
 ): void {
-  // Resolve aliases for function parameter passing
-  const resolvedArray = resolveArrayName(ctx, array);
-  if (ctx.arrays[resolvedArray]) {
-    if (key in ctx.arrays[resolvedArray]) ctx.arrayElementCount--;
-    delete ctx.arrays[resolvedArray][key];
+  const elements = getArray(ctx, array);
+  if (elements && key in elements) {
+    ctx.arrayElementCount--;
+    delete elements[key];
   }
 }
 
@@ -208,8 +192,7 @@ export function deleteArrayElement(
  * Delete an entire array.
  */
 export function deleteArray(ctx: AwkRuntimeContext, array: string): void {
-  // Resolve aliases for function parameter passing
-  const resolvedArray = resolveArrayName(ctx, array);
-  ctx.arrayElementCount -= Object.keys(ctx.arrays[resolvedArray] ?? {}).length;
-  delete ctx.arrays[resolvedArray];
+  const name = resolveArrayName(ctx, array);
+  ctx.arrayElementCount -= Object.keys(ctx.arrays[name] ?? {}).length;
+  delete ctx.arrays[name];
 }

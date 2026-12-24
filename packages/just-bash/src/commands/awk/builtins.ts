@@ -14,8 +14,10 @@ import type { AwkRuntimeContext } from "./interpreter/context.js";
 import { getField, setField } from "./interpreter/fields.js";
 import type { AwkValue } from "./interpreter/types.js";
 import {
+  getArray,
   getArrayElement,
   getVariable,
+  resolveArrayName,
   setArrayElement,
   setVariable,
 } from "./interpreter/variables.js";
@@ -159,7 +161,10 @@ async function awkLength(
   if (args.length === 0) {
     return ctx.line.length;
   }
-  const str = toAwkString(await evaluator.evalExpr(args[0]));
+  const [arg] = args;
+  const elements = arg.type === "variable" && getArray(ctx, arg.name);
+  if (elements) return Object.keys(elements).length;
+  const str = toAwkString(await evaluator.evalExpr(arg));
   return str.length;
 }
 
@@ -203,7 +208,7 @@ async function awkSplit(
   if (arrayExpr.type !== "variable") {
     return 0;
   }
-  const arrayName = arrayExpr.name;
+  const arrayName = resolveArrayName(ctx, arrayExpr.name);
 
   let sep: string | UserRegex = ctx.FS;
   if (args.length >= 3) {

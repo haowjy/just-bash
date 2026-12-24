@@ -170,10 +170,6 @@ export const awkCommand2: RuntimeCommand = {
       coverage: ctx.coverage,
       requireDefenseContext: ctx.requireDefenseContext,
     });
-    for (const [name, value] of assignments) {
-      setVariable(runtimeCtx, name, value);
-    }
-
     // Set up ARGC/ARGV
     // ARGV[0] is "awk", ARGV[1..n] are the input files
     runtimeCtx.ARGC = files.length + 1;
@@ -297,6 +293,9 @@ export const awkCommand2: RuntimeCommand = {
 
     // Execute BEGIN blocks
     try {
+      for (const [name, value] of assignments) {
+        setVariable(runtimeCtx, name, value);
+      }
       await withDefenseContext("BEGIN execution", () => interp.executeBegin());
       if (runtimeCtx.shouldExit) {
         // exit in BEGIN still runs END blocks (AWK semantics)

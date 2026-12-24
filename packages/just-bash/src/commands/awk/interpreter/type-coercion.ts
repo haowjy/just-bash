@@ -4,8 +4,7 @@
  * Pure functions for type conversion and truthiness checking.
  */
 
-import { rethrowFatalExecutionError } from "../../../fatal-execution-error.js";
-import { createUserRegex } from "../../../regex/index.js";
+import { createUserRegex, type UserRegex } from "../../../regex/index.js";
 import { formatNumber } from "../number-format.js";
 import type { AwkValue } from "./types.js";
 
@@ -68,14 +67,14 @@ export function looksLikeNumber(val: AwkValue): boolean {
   return !Number.isNaN(Number(s));
 }
 
+/** Compile an AWK regex. Throws if it is not valid, which ends the program. */
+export function createAwkRegex(pattern: string, flags = ""): UserRegex {
+  return createUserRegex(pattern, flags, { longestMatch: true });
+}
+
 /**
  * Test if a string matches a regex pattern.
  */
 export function matchRegex(pattern: string, text: string): boolean {
-  try {
-    return createUserRegex(pattern).test(text);
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    return false;
-  }
+  return createAwkRegex(pattern).test(text);
 }

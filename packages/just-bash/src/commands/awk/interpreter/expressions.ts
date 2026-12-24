@@ -7,7 +7,6 @@
 import { decodeBytesToUtf8, unsafeBytesFromLatin1 } from "../../../encoding.js";
 import { rethrowFatalExecutionError } from "../../../fatal-execution-error.js";
 import { ExecutionLimitError } from "../../../interpreter/errors.js";
-import { createUserRegex } from "../../../regex/index.js";
 import {
   assertDefenseContext,
   awaitWithDefenseContext,
@@ -269,12 +268,7 @@ async function evalBinaryOp(
                 evalExpr(ctx, rightExpr),
               ),
             );
-      try {
-        acc = createUserRegex(pattern).test(toAwkString(acc)) ? 1 : 0;
-      } catch (error) {
-        rethrowFatalExecutionError(error);
-        acc = 0;
-      }
+      acc = matchRegex(pattern, toAwkString(acc)) ? 1 : 0;
       continue;
     }
     if (op === "!~") {
@@ -289,12 +283,7 @@ async function evalBinaryOp(
                 () => evalExpr(ctx, rightExpr),
               ),
             );
-      try {
-        acc = createUserRegex(pattern).test(toAwkString(acc)) ? 0 : 1;
-      } catch (error) {
-        rethrowFatalExecutionError(error);
-        acc = 1;
-      }
+      acc = matchRegex(pattern, toAwkString(acc)) ? 0 : 1;
       continue;
     }
 

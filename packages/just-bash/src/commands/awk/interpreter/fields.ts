@@ -5,11 +5,10 @@
  */
 
 import { utf8ByteLength } from "../../../encoding.js";
-import { rethrowFatalExecutionError } from "../../../fatal-execution-error.js";
 import { ExecutionLimitError } from "../../../interpreter/errors.js";
-import { createUserRegex, type RegexLike } from "../../../regex/index.js";
+import type { RegexLike } from "../../../regex/index.js";
 import type { AwkRuntimeContext } from "./context.js";
-import { toAwkString } from "./type-coercion.js";
+import { createAwkRegex, toAwkString } from "./type-coercion.js";
 import type { AwkValue } from "./types.js";
 
 /**
@@ -19,12 +18,7 @@ import type { AwkValue } from "./types.js";
  */
 export function parseSeparator(sep: string): string | RegexLike {
   if (Array.from(sep).length <= 1) return sep;
-  try {
-    return createUserRegex(sep, "g");
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    return sep;
-  }
+  return createAwkRegex(sep, "g");
 }
 
 /** Split text as FS or split() does. An empty text has no fields. */

@@ -5,9 +5,8 @@
  */
 
 import { BoundedStringBuilder } from "../../bounded-builder.js";
-import { rethrowFatalExecutionError } from "../../fatal-execution-error.js";
 import { ExecutionLimitError } from "../../interpreter/errors.js";
-import { createUserRegex, type UserRegex } from "../../regex/index.js";
+import type { UserRegex } from "../../regex/index.js";
 import type { AwkExpr } from "./ast.js";
 import type { AwkRuntimeContext } from "./interpreter/context.js";
 
@@ -18,7 +17,11 @@ import {
   splitText,
 } from "./interpreter/fields.js";
 import { closeStream, flushOutputFiles } from "./interpreter/output.js";
-import { toAwkString, toNumber } from "./interpreter/type-coercion.js";
+import {
+  createAwkRegex,
+  toAwkString,
+  toNumber,
+} from "./interpreter/type-coercion.js";
 
 import type { AwkValue } from "./interpreter/types.js";
 import {
@@ -209,7 +212,7 @@ async function awkSplit(
     const sepExpr = args[2];
     sep =
       sepExpr.type === "regex"
-        ? createUserRegex(sepExpr.pattern)
+        ? createAwkRegex(sepExpr.pattern)
         : parseSeparator(toAwkString(await evaluator.evalExpr(sepExpr)));
   }
 
@@ -246,23 +249,17 @@ async function substitute(
   const replacement = toAwkString(await evaluator.evalExpr(args[1]));
   const target = await resolveSubTarget(args[2], ctx, evaluator);
 
-  try {
-    const regex = createUserRegex(pattern, "g");
-    const { value, replacements } = boundedRegexReplace(
-      toAwkString(target.value),
-      regex,
-      shouldReplace,
-      (match) =>
-        createSubReplacement(replacement, match[0], awkStringLimit(ctx)),
-      awkStringLimit(ctx),
-    );
-    // Assigning a field rebuilds $0, so only do it when the field changed
-    if (replacements > 0) target.assign(value);
-    return replacements;
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    return 0;
-  }
+  const regex = createAwkRegex(pattern, "g");
+  const { value, replacements } = boundedRegexReplace(
+    toAwkString(target.value),
+    regex,
+    shouldReplace,
+    (match) => createSubReplacement(replacement, match[0], awkStringLimit(ctx)),
+    awkStringLimit(ctx),
+  );
+  // Assigning a field rebuilds $0, so only do it when the field changed
+  if (replacements > 0) target.assign(value);
+  return replacements;
 }
 
 const awkSub: AwkBuiltinFn = (args, ctx, evaluator) =>
@@ -317,17 +314,12 @@ async function awkMatch(
   const str = toAwkString(await evaluator.evalExpr(args[0]));
   const pattern = await extractPatternArg(args[1], evaluator);
 
-  try {
-    const regex = createUserRegex(pattern);
-    const match = regex.exec(str);
-    if (match) {
-      ctx.RSTART = match.index + 1;
-      ctx.RLENGTH = match[0].length;
-      return ctx.RSTART;
-    }
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    // Invalid regex
+  const regex = createAwkRegex(pattern);
+  const match = regex.exec(str);
+  if (match) {
+    ctx.RSTART = match.index + 1;
+    ctx.RLENGTH = match[0].length;
+    return ctx.RSTART;
   }
 
   ctx.RSTART = 0;
@@ -350,45 +342,16 @@ async function awkGensub(
       ? toAwkString(await evaluator.evalExpr(args[3]))
       : ctx.line;
 
-  try {
-    const isGlobal = how.toLowerCase() === "g";
-    const occurrenceNum = isGlobal ? 0 : parseInt(how, 10) || 1;
-
-    if (isGlobal) {
-      const regex = createUserRegex(pattern, "g");
-      return boundedRegexReplace(
-        target,
-        regex,
-        () => true,
-        (match) =>
-          processGensub(
-            replacement,
-            match[0],
-            match.slice(1),
-            awkStringLimit(ctx),
-          ),
-        awkStringLimit(ctx),
-      ).value;
-    } else {
-      const regex = createUserRegex(pattern, "g");
-      return boundedRegexReplace(
-        target,
-        regex,
-        (matchNumber) => matchNumber === occurrenceNum,
-        (match) =>
-          processGensub(
-            replacement,
-            match[0],
-            match.slice(1),
-            awkStringLimit(ctx),
-          ),
-        awkStringLimit(ctx),
-      ).value;
-    }
-  } catch (error) {
-    rethrowFatalExecutionError(error);
-    return target;
-  }
+  const isGlobal = how.toLowerCase() === "g";
+  const occurrenceNum = parseInt(how, 10) || 1;
+  return boundedRegexReplace(
+    target,
+    createAwkRegex(pattern, "g"),
+    (matchNumber) => isGlobal || matchNumber === occurrenceNum,
+    (match) =>
+      processGensub(replacement, match[0], match.slice(1), awkStringLimit(ctx)),
+    awkStringLimit(ctx),
+  ).value;
 }
 
 function processGensub(

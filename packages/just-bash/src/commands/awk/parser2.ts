@@ -17,6 +17,7 @@ import type {
   AwkStmt,
   AwkVariable,
 } from "./ast.js";
+import { awkBuiltins } from "./builtins.js";
 import { AwkLexer, type Token, TokenType } from "./lexer.js";
 import { parsePrintfStatement, parsePrintStatement } from "./parser2-print.js";
 
@@ -32,6 +33,9 @@ export class AwkParser {
   pos = 0;
   private depth = 0;
   private operations = 0;
+  /** Whether > would be the redirection of a print here */
+  private inPrint = false;
+  private readonly functionNames = new Set<string>();
   private readonly limits: Required<AwkParserLimits>;
 
   constructor(limits: AwkParserLimits = {}) {
@@ -55,9 +59,14 @@ export class AwkParser {
     this.pos = 0;
     this.depth = 0;
     this.operations = 0;
+    this.inPrint = false;
+    this.functionNames.clear();
     let delimiterDepth = 0;
-    for (const token of this.tokens) {
+    for (const [index, token] of this.tokens.entries()) {
       this.useOperation();
+      if (token.type === TokenType.FUNCTION) {
+        this.functionNames.add(String(this.tokens[index + 1]?.value));
+      }
       if (
         token.type === TokenType.LPAREN ||
         token.type === TokenType.LBRACKET ||
@@ -195,6 +204,21 @@ export class AwkParser {
     }
 
     return { functions, rules };
+  }
+
+  /**
+   * Whether a name before a parenthesis is a call. A variable with a blank after
+   * it, as in `s (x)`, is joined to what is in the parentheses.
+   */
+  private isCall(nameToken: Token): boolean {
+    const name = nameToken.value as string;
+    const paren = this.current();
+    return (
+      awkBuiltins.has(name) ||
+      this.functionNames.has(name) ||
+      (paren.line === nameToken.line &&
+        paren.column === nameToken.column + name.length)
+    );
   }
 
   private parseFunction(): AwkFunctionDef {
@@ -555,6 +579,31 @@ export class AwkParser {
     return this.withDepth(() => this.parseAssignment());
   }
 
+  /** An argument of print or printf, where > is a redirection. */
+  parsePrintArgument(): AwkExpr {
+    return this.withPrint(true, () => this.parseExpression());
+  }
+
+  /** The name after > or >>, which can be several joined parts. */
+  parseRedirectionTarget(): AwkExpr {
+    return this.parseConcatenation();
+  }
+
+  /** An expression in parentheses or brackets, where > always compares. */
+  parseBracketed(): AwkExpr {
+    return this.withPrint(false, () => this.parseExpression());
+  }
+
+  private withPrint<T>(inPrint: boolean, operation: () => T): T {
+    const outer = this.inPrint;
+    this.inPrint = inPrint;
+    try {
+      return operation();
+    } finally {
+      this.inPrint = outer;
+    }
+  }
+
   private parseAssignment(): AwkExpr {
     const expr = this.parseTernary();
 
@@ -597,7 +646,7 @@ export class AwkParser {
     return expr;
   }
 
-  parseTernary(): AwkExpr {
+  private parseTernary(): AwkExpr {
     let expr = this.parsePipeGetline();
 
     if (this.check(TokenType.QUESTION)) {
@@ -693,25 +742,12 @@ export class AwkParser {
   }
 
   private parseIn(): AwkExpr {
-    const left = this.parseConcatenation();
+    const left = this.parseMatch();
 
     if (this.check(TokenType.IN)) {
       this.advance();
       const array = this.expect(TokenType.IDENT).value as string;
       return { type: "in", key: left, array };
-    }
-
-    return left;
-  }
-
-  private parseConcatenation(): AwkExpr {
-    let left = this.parseMatch();
-
-    // Concatenation is implicit - consecutive expressions without operators
-    // Match (~, !~) is handled by parseMatch, so we don't check for those here
-    while (this.canStartExpression() && !this.isConcatTerminator()) {
-      const right = this.parseMatch();
-      left = { type: "binary", operator: " ", left, right };
     }
 
     return left;
@@ -730,20 +766,20 @@ export class AwkParser {
   }
 
   private parseComparison(): AwkExpr {
-    let left = this.parseAddSub();
+    let left = this.parseConcatenation();
 
     while (
       this.match(
         TokenType.LT,
         TokenType.LE,
-        TokenType.GT,
         TokenType.GE,
         TokenType.EQ,
         TokenType.NE,
-      )
+      ) ||
+      (this.check(TokenType.GT) && !this.isRedirection())
     ) {
       const opToken = this.advance();
-      const right = this.parseAddSub();
+      const right = this.parseConcatenation();
       const opMap = new Map<string, "<" | "<=" | ">" | ">=" | "==" | "!=">([
         ["<", "<"],
         ["<=", "<="],
@@ -761,6 +797,46 @@ export class AwkParser {
     }
 
     return left;
+  }
+
+  private parseConcatenation(): AwkExpr {
+    let left = this.parseAddSub();
+
+    // Concatenation is implicit - consecutive expressions without operators
+    while (this.canStartExpression() && !this.isConcatTerminator()) {
+      const right = this.parseAddSub();
+      left = { type: "binary", operator: " ", left, right };
+    }
+
+    return left;
+  }
+
+  /**
+   * Whether > at the current token names the file of a print. Before the ? of a
+   * conditional it compares, as in `print a > b ? a : b`.
+   */
+  private isRedirection(): boolean {
+    if (!this.inPrint) return false;
+    let depth = 0;
+    for (let i = this.pos; i < this.tokens.length; i++) {
+      this.useOperation();
+      const { type } = this.tokens[i];
+      if (type === TokenType.LPAREN) depth++;
+      else if (type === TokenType.RPAREN) depth--;
+      else if (depth > 0) continue;
+      else if (type === TokenType.QUESTION) return false;
+      else if (
+        type === TokenType.NEWLINE ||
+        type === TokenType.SEMICOLON ||
+        type === TokenType.RBRACE ||
+        type === TokenType.COMMA ||
+        type === TokenType.COLON ||
+        type === TokenType.PIPE
+      ) {
+        return true;
+      }
+    }
+    return true;
   }
 
   private canStartExpression(): boolean {
@@ -813,7 +889,7 @@ export class AwkParser {
     );
   }
 
-  parseAddSub(): AwkExpr {
+  private parseAddSub(): AwkExpr {
     let left = this.parseMulDiv();
 
     while (this.match(TokenType.PLUS, TokenType.MINUS)) {
@@ -922,37 +998,22 @@ export class AwkParser {
   private parsePostfix(): AwkExpr {
     const expr = this.parsePrimary();
 
-    // Postfix increment/decrement
+    // After anything else, ++ and -- belong to what follows: "ch" ++n
+    if (
+      expr.type !== "variable" &&
+      expr.type !== "field" &&
+      expr.type !== "array_access"
+    ) {
+      return expr;
+    }
     if (this.check(TokenType.INCREMENT)) {
       this.advance();
-      if (
-        expr.type !== "variable" &&
-        expr.type !== "field" &&
-        expr.type !== "array_access"
-      ) {
-        throw new Error("Invalid increment operand");
-      }
-      return {
-        type: "post_increment",
-        operand: expr as AwkVariable | AwkArrayAccess | AwkFieldRef,
-      };
+      return { type: "post_increment", operand: expr };
     }
-
     if (this.check(TokenType.DECREMENT)) {
       this.advance();
-      if (
-        expr.type !== "variable" &&
-        expr.type !== "field" &&
-        expr.type !== "array_access"
-      ) {
-        throw new Error("Invalid decrement operand");
-      }
-      return {
-        type: "post_decrement",
-        operand: expr as AwkVariable | AwkArrayAccess | AwkFieldRef,
-      };
+      return { type: "post_decrement", operand: expr };
     }
-
     return expr;
   }
 
@@ -1057,7 +1118,7 @@ export class AwkParser {
     // Parenthesized expression - allows full expression inside
     if (this.check(TokenType.LPAREN)) {
       this.advance();
-      const expr = this.parseExpression();
+      const expr = this.parseBracketed();
       this.expect(TokenType.RPAREN);
       return expr;
     }
@@ -1070,10 +1131,10 @@ export class AwkParser {
         this.advance();
         const args: AwkExpr[] = [];
         if (!this.check(TokenType.RPAREN)) {
-          args.push(this.parseExpression());
+          args.push(this.parseBracketed());
           while (this.check(TokenType.COMMA)) {
             this.advance();
-            args.push(this.parseExpression());
+            args.push(this.parseBracketed());
           }
         }
         this.expect(TokenType.RPAREN);
@@ -1082,13 +1143,13 @@ export class AwkParser {
       // Check for array access
       if (this.check(TokenType.LBRACKET)) {
         this.advance();
-        const key = this.parseExpression();
+        const key = this.parseBracketed();
         // Handle multi-dimensional array: a[i,j] or a[i][j]
         if (this.check(TokenType.COMMA)) {
           const keys: AwkExpr[] = [key];
           while (this.check(TokenType.COMMA)) {
             this.advance();
-            keys.push(this.parseExpression());
+            keys.push(this.parseBracketed());
           }
           this.expect(TokenType.RBRACKET);
           // Concatenate keys with SUBSEP
@@ -1116,7 +1177,7 @@ export class AwkParser {
     );
   }
 
-  parsePrimary(): AwkExpr {
+  private parsePrimary(): AwkExpr {
     // Number literal
     if (this.check(TokenType.NUMBER)) {
       const value = this.advance().value as number;
@@ -1146,14 +1207,14 @@ export class AwkParser {
     // Parenthesized expression or tuple (for multi-dimensional 'in' operator)
     if (this.check(TokenType.LPAREN)) {
       this.advance();
-      const first = this.parseExpression();
+      const first = this.parseBracketed();
 
       // Check for comma tuple: (expr, expr, ...)
       if (this.check(TokenType.COMMA)) {
         const elements: AwkExpr[] = [first];
         while (this.check(TokenType.COMMA)) {
           this.advance();
-          elements.push(this.parseExpression());
+          elements.push(this.parseBracketed());
         }
         this.expect(TokenType.RPAREN);
         return { type: "tuple", elements };
@@ -1183,22 +1244,23 @@ export class AwkParser {
 
     // Identifier (variable or function call)
     if (this.check(TokenType.IDENT)) {
-      const name = this.advance().value as string;
+      const nameToken = this.advance();
+      const name = nameToken.value as string;
 
       // Function call
-      if (this.check(TokenType.LPAREN)) {
+      if (this.check(TokenType.LPAREN) && this.isCall(nameToken)) {
         this.advance();
         const args: AwkExpr[] = [];
         // Skip newlines after opening paren (AWK allows multi-line function calls)
         this.skipNewlines();
 
         if (!this.check(TokenType.RPAREN)) {
-          args.push(this.parseExpression());
+          args.push(this.parseBracketed());
           while (this.check(TokenType.COMMA)) {
             this.advance();
             // Skip newlines after comma (AWK allows multi-line function calls)
             this.skipNewlines();
-            args.push(this.parseExpression());
+            args.push(this.parseBracketed());
           }
         }
         // Skip newlines before closing paren
@@ -1212,10 +1274,10 @@ export class AwkParser {
       if (this.check(TokenType.LBRACKET)) {
         this.advance();
         // Handle multi-dimensional array syntax: a[1,2,3] -> a[1 SUBSEP 2 SUBSEP 3]
-        const keys: AwkExpr[] = [this.parseExpression()];
+        const keys: AwkExpr[] = [this.parseBracketed()];
         while (this.check(TokenType.COMMA)) {
           this.advance();
-          keys.push(this.parseExpression());
+          keys.push(this.parseBracketed());
         }
         this.expect(TokenType.RBRACKET);
 
@@ -1243,6 +1305,9 @@ export class AwkParser {
         }
         return { type: "array_access", array: name, key };
       }
+
+      // length without parentheses is the length of the line
+      if (name === "length") return { type: "call", name, args: [] };
 
       // Simple variable
       return { type: "variable", name };

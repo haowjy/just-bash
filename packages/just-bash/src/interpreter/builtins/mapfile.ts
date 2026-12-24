@@ -13,7 +13,13 @@
  *   array      Array name (default: MAPFILE)
  */
 
-import { utf8ByteLength } from "../../encoding.js";
+import {
+  decodeBytesToUtf8,
+  encodeUtf8ToBytes,
+  latin1FromBytes,
+  unsafeBytesFromLatin1,
+  utf8ByteLength,
+} from "../../encoding.js";
 import type { ExecResult } from "../../types.js";
 import { ExecutionLimitError } from "../errors.js";
 import { clearArray, setArrayElement } from "../helpers/array.js";
@@ -74,6 +80,10 @@ export function handleMapfile(
   // Authorization precedes parsing/consuming potentially large input.
   checkNamerefReadonlyError(ctx, arrayName, "mapfile");
 
+  // Lines are cut out of the byte buffer and decoded one by one, so a line
+  // that is not UTF-8 does not stop the others from decoding.
+  delimiter = latin1FromBytes(encodeUtf8ToBytes(delimiter));
+
   // Use stdin from parameter, or fall back to groupStdin
   let effectiveStdin = stdin;
   if (!effectiveStdin && ctx.state.groupStdin !== undefined) {
@@ -87,7 +97,8 @@ export function handleMapfile(
   let skipped = 0;
   const maxArrayElements = ctx.limits.maxArrayElements;
 
-  const pushLine = (line: string): void => {
+  const pushLine = (bytes: string): void => {
+    const line = decodeBytesToUtf8(unsafeBytesFromLatin1(bytes));
     if (utf8ByteLength(line) > ctx.limits.maxStringLength) {
       throw new ExecutionLimitError(
         `mapfile: string length limit exceeded (${ctx.limits.maxStringLength} bytes)`,

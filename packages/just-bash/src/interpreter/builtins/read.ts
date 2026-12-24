@@ -2,7 +2,14 @@
  * read - Read a line of input builtin
  */
 
-import { utf8ByteLength } from "../../encoding.js";
+import {
+  decodeBytesToUtf8,
+  encodeUtf8ToBytes,
+  latin1FromBytes,
+  unsafeBytesFromLatin1,
+  utf8ByteLength,
+  utf8CharacterLength,
+} from "../../encoding.js";
 import type { ExecResult } from "../../types.js";
 import { ExecutionLimitError } from "../errors.js";
 import { advanceFd, getFdEntry, readFd } from "../fd-table.js";
@@ -271,9 +278,18 @@ export function handleRead(
     effectiveStdin = ctx.state.groupStdin;
   }
 
+  // The input stays a byte buffer until the line is cut out of it: the shared
+  // read position counts bytes, and a line that is not UTF-8 must not stop the
+  // others from decoding.
   // Handle -d '' (empty delimiter) - reads until NUL byte
   // Empty string delimiter means read until NUL byte (\0)
-  const effectiveDelimiter = delimiter === "" ? "\0" : delimiter;
+  const effectiveDelimiter = latin1FromBytes(
+    encodeUtf8ToBytes(delimiter === "" ? "\0" : delimiter),
+  );
+  const isDelimiterAt = (index: number): boolean =>
+    effectiveStdin.startsWith(effectiveDelimiter, index);
+  const decode = (bytes: string): string =>
+    decodeBytesToUtf8(unsafeBytesFromLatin1(bytes));
 
   // Get input
   let line = "";
@@ -319,11 +335,14 @@ export function handleRead(
 
   if (ncharsExact >= 0) {
     // -N: Read exactly N characters (ignores delimiters, no IFS splitting)
-    const toRead = Math.min(ncharsExact, effectiveStdin.length);
-    line = effectiveStdin.substring(0, toRead);
+    let charCount = 0;
+    while (consumed < effectiveStdin.length && charCount < ncharsExact) {
+      consumed += utf8CharacterLength(effectiveStdin, consumed);
+      charCount++;
+    }
+    line = decode(effectiveStdin.substring(0, consumed));
     assertLineLimit(line);
-    consumed = toRead;
-    foundDelimiter = toRead >= ncharsExact;
+    foundDelimiter = charCount >= ncharsExact;
 
     // Consume from appropriate source
     consumeInput(consumed);
@@ -343,41 +362,37 @@ export function handleRead(
     let inputPos = 0;
     let hitDelimiter = false;
     while (inputPos < effectiveStdin.length && charCount < nchars) {
-      const char = effectiveStdin[inputPos];
-      if (char === effectiveDelimiter) {
-        consumed = inputPos + 1;
+      if (isDelimiterAt(inputPos)) {
+        consumed = inputPos + effectiveDelimiter.length;
         hitDelimiter = true;
         break;
       }
-      if (!raw && char === "\\" && inputPos + 1 < effectiveStdin.length) {
+      let charStart = inputPos;
+      if (
+        !raw &&
+        effectiveStdin[inputPos] === "\\" &&
+        inputPos + 1 < effectiveStdin.length
+      ) {
         // Backslash escape: consume both chars, but only count as 1 char
         // The escaped character is kept, backslash is removed
-        const nextChar = effectiveStdin[inputPos + 1];
-        if (nextChar === effectiveDelimiter && effectiveDelimiter === "\n") {
+        charStart = inputPos + 1;
+        if (effectiveDelimiter === "\n" && isDelimiterAt(charStart)) {
           // Backslash-newline is a line continuation: consume both, don't count as a char
           // Continue reading from the next line
           inputPos += 2;
           consumed = inputPos;
           continue;
         }
-        if (nextChar === effectiveDelimiter) {
-          // Backslash-delimiter (non-newline): counts as one char (the escaped delimiter)
-          inputPos += 2;
-          charCount++;
-          appendLine(nextChar);
-          consumed = inputPos;
-          continue;
-        }
-        appendLine(nextChar);
-        inputPos += 2;
-        charCount++;
-        consumed = inputPos;
-      } else {
-        appendLine(char);
-        inputPos++;
-        charCount++;
-        consumed = inputPos;
       }
+      const charEnd =
+        charStart +
+        (charStart > inputPos && isDelimiterAt(charStart)
+          ? effectiveDelimiter.length
+          : utf8CharacterLength(effectiveStdin, charStart));
+      appendLine(effectiveStdin.slice(charStart, charEnd));
+      inputPos = charEnd;
+      charCount++;
+      consumed = inputPos;
     }
     // For -n: success if we read enough characters OR if we hit the delimiter
     // Failure (exit 1) only if EOF reached before nchars and before delimiter
@@ -392,14 +407,14 @@ export function handleRead(
     let inputPos = 0;
 
     while (inputPos < effectiveStdin.length) {
-      const char = effectiveStdin[inputPos];
-
       // Check for delimiter
-      if (char === effectiveDelimiter) {
+      if (isDelimiterAt(inputPos)) {
         consumed = inputPos + effectiveDelimiter.length;
         foundDelimiter = true;
         break;
       }
+
+      const char = effectiveStdin[inputPos];
 
       // In non-raw mode, handle backslash escapes
       if (!raw && char === "\\" && inputPos + 1 < effectiveStdin.length) {
@@ -411,10 +426,10 @@ export function handleRead(
           continue;
         }
 
-        if (nextChar === effectiveDelimiter) {
+        if (isDelimiterAt(inputPos + 1)) {
           // Backslash-delimiter: escape the delimiter, include it literally
-          appendLine(nextChar);
-          inputPos += 2;
+          appendLine(effectiveDelimiter);
+          inputPos += 1 + effectiveDelimiter.length;
           continue;
         }
 
@@ -457,6 +472,7 @@ export function handleRead(
   if (effectiveDelimiter === "\n" && line.endsWith("\n")) {
     line = line.slice(0, -1);
   }
+  line = decode(line);
 
   // Helper to process backslash escapes (remove backslashes, keep escaped chars)
   const processBackslashEscapes = (s: string): string => {

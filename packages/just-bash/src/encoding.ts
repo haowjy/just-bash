@@ -121,6 +121,23 @@ export function decodeBytesToUtf8(
 }
 
 /**
+ * Number of bytes in the UTF-8 character that starts at `index` of a byte
+ * buffer. A byte that does not start a complete character counts as one, as
+ * bash counts it.
+ */
+export function utf8CharacterLength(bytes: string, index: number): number {
+  const lead = bytes.charCodeAt(index);
+  if (!(lead >= 0xc2 && lead <= 0xf4)) return 1;
+  const length = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+  if (index + length > bytes.length) return 1;
+  for (let i = index + 1; i < index + length; i++) {
+    const code = bytes.charCodeAt(i);
+    if (code < 0x80 || code > 0xbf) return 1;
+  }
+  return length;
+}
+
+/**
  * UTF-8 encode `s` (treating every char as a Unicode codepoint) into a
  * `ByteString`. Use at sites that *know* their input is decoded Unicode
  * text and need to emit it back as bytes — typically the inverse of an

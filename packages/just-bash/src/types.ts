@@ -246,6 +246,7 @@ export interface RuntimeCommandContext {
   /**
    * File descriptors map for here-docs and process substitution.
    * Maps FD numbers to their content (e.g., 3 -> "content from 3<<EOF").
+   * Content is a byte buffer like `stdin`: each char is one byte of UTF-8.
    * Note: FD 0 content is in `stdin`, but may also appear here for consistency.
    */
   fileDescriptors?: Map<number, string>;

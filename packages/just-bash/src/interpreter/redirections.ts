@@ -328,7 +328,9 @@ async function readInputEntry(
   const filePath = ctx.fs.resolvePath(ctx.state.cwd, target);
   try {
     const content =
-      filePath === DEV_NULL ? "" : await ctx.fs.readFile(filePath);
+      filePath === DEV_NULL
+        ? ""
+        : latin1FromBytes(await readBytesFrom(ctx.fs, filePath));
     return readwrite
       ? {
           entry: {
@@ -381,17 +383,22 @@ async function readInputEntry(
   }
 }
 
+const textAsBytes = (text: string): string =>
+  latin1FromBytes(encodeUtf8ToBytes(text));
+
 const hereDocContent = async (
   ctx: InterpreterContext,
   hereDoc: HereDocNode,
 ): Promise<string> => {
   const content = await expandWord(ctx, hereDoc.content);
-  return hereDoc.stripTabs
-    ? content
-        .split("\n")
-        .map((line) => line.replace(/^\t+/, ""))
-        .join("\n")
-    : content;
+  return textAsBytes(
+    hereDoc.stripTabs
+      ? content
+          .split("\n")
+          .map((line) => line.replace(/^\t+/, ""))
+          .join("\n")
+      : content,
+  );
 };
 
 /**
@@ -571,9 +578,9 @@ async function prepareRedirectionsWithState(
         rememberFd(ctx, snapshot, effectiveFd);
         setFdEntry(ctx, effectiveFd, { kind: "input", content });
       } else if (effectiveFd === 0 || effectiveFd === null) {
-        stdin = latin1FromBytes(encodeUtf8ToBytes(content));
+        stdin = content;
         stdinSourceFd = -1;
-        persistStandard(effectiveFd, { kind: "input", content: stdin });
+        persistStandard(effectiveFd, { kind: "input", content });
         stdinReplaced = true;
         stdinUnavailable = false;
       } else {
@@ -729,7 +736,7 @@ async function prepareRedirectionsWithState(
         if (opened.error) return fail(opened.error, index);
         entry = opened.entry;
       } else if (redir.operator === "<<<") {
-        entry = { kind: "input", content: `${target}\n` };
+        entry = { kind: "input", content: textAsBytes(`${target}\n`) };
       } else if (redir.operator === "<" || redir.operator === "<>") {
         const opened = await readInputEntry(
           ctx,
@@ -869,7 +876,10 @@ async function prepareRedirectionsWithState(
         if (opened.error) return fail(opened.error, index);
         setFdEntry(ctx, fd, opened.entry as FdEntry);
       } else if (redir.operator === "<<<") {
-        setFdEntry(ctx, fd, { kind: "input", content: `${target}\n` });
+        setFdEntry(ctx, fd, {
+          kind: "input",
+          content: textAsBytes(`${target}\n`),
+        });
       } else if (redir.operator === "<" || redir.operator === "<>") {
         const opened = await readInputEntry(
           ctx,
@@ -1027,7 +1037,7 @@ async function prepareRedirectionsWithState(
     }
 
     if (redir.operator === "<<<") {
-      const content = latin1FromBytes(encodeUtf8ToBytes(`${target}\n`));
+      const content = textAsBytes(`${target}\n`);
       persistStandard(effectiveFd, { kind: "input", content });
       if (effectiveFd === 0) {
         stdin = content;
@@ -1041,7 +1051,7 @@ async function prepareRedirectionsWithState(
         const content =
           filePath === DEV_NULL
             ? ""
-            : ((await readBytesFrom(ctx.fs, filePath)) as unknown as string);
+            : latin1FromBytes(await readBytesFrom(ctx.fs, filePath));
         const device = CHARACTER_DEVICES.has(filePath);
         persistStandard(effectiveFd, { kind: "input", content, device });
         // Only fd 0 is stdin: `2< file` opens fd 2 and leaves stdin alone.

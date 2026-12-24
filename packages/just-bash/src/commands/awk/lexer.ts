@@ -5,6 +5,7 @@
  */
 
 import { ExecutionLimitError } from "../../interpreter/errors.js";
+import { decodeRegexBytes, unescapeString } from "./escapes.js";
 
 export enum TokenType {
   // Literals
@@ -360,74 +361,11 @@ export class AwkLexer {
     const startLine = this.line;
     const startColumn = this.column;
     this.advance(); // skip opening quote
-    let value = "";
+    let raw = "";
 
     while (this.pos < this.input.length && this.peek() !== '"') {
-      if (this.peek() === "\\") {
-        this.advance();
-        const escaped = this.advance();
-        switch (escaped) {
-          case "n":
-            value += "\n";
-            break;
-          case "t":
-            value += "\t";
-            break;
-          case "r":
-            value += "\r";
-            break;
-          case "f":
-            value += "\f";
-            break;
-          case "b":
-            value += "\b";
-            break;
-          case "v":
-            value += "\v";
-            break;
-          case "a":
-            value += "\x07"; // bell/alert
-            break;
-          case "\\":
-            value += "\\";
-            break;
-          case '"':
-            value += '"';
-            break;
-          case "/":
-            value += "/";
-            break;
-          case "x": {
-            // Hex escape: \xHH (2 hex digits max)
-            // Note: Different AWK implementations vary in how many digits they consume
-            // We use 2 digits which matches OneTrue AWK test expectations
-            let hex = "";
-            while (hex.length < 2 && /[0-9a-fA-F]/.test(this.peek())) {
-              hex += this.advance();
-            }
-            if (hex.length > 0) {
-              value += String.fromCharCode(parseInt(hex, 16));
-            } else {
-              value += "x"; // No hex digits, treat as literal x
-            }
-            break;
-          }
-          default:
-            // Check for octal escape: \0 to \377
-            if (/[0-7]/.test(escaped)) {
-              let octal = escaped;
-              // Read up to 2 more octal digits (max 3 total)
-              while (octal.length < 3 && /[0-7]/.test(this.peek())) {
-                octal += this.advance();
-              }
-              value += String.fromCharCode(parseInt(octal, 8));
-            } else {
-              value += escaped;
-            }
-        }
-      } else {
-        value += this.advance();
-      }
+      if (this.peek() === "\\") raw += this.advance();
+      raw += this.advance();
     }
 
     if (this.peek() === '"') {
@@ -436,7 +374,7 @@ export class AwkLexer {
 
     return {
       type: TokenType.STRING,
-      value,
+      value: unescapeString(raw),
       line: startLine,
       column: startColumn,
     };
@@ -467,7 +405,7 @@ export class AwkLexer {
     }
 
     // Expand POSIX character classes
-    pattern = expandPosixClasses(pattern);
+    pattern = expandPosixClasses(decodeRegexBytes(pattern));
 
     return {
       type: TokenType.REGEX,

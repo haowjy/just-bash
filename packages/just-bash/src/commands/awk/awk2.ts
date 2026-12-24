@@ -25,6 +25,7 @@ import type {
 import { hasHelpFlag, showHelp, unknownOption } from "../help.js";
 import { utf8ByteLength } from "../printf/escapes.js";
 import type { AwkProgram } from "./ast.js";
+import { unescapeString } from "./escapes.js";
 import {
   type AwkFileSystem,
   AwkInterpreter,
@@ -73,11 +74,11 @@ export const awkCommand2: RuntimeCommand = {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (arg === "-F" && i + 1 < args.length) {
-        fieldSepStr = processEscapes(args[++i]);
+        fieldSepStr = unescapeString(args[++i]);
         fieldSep = createFieldSepRegex(fieldSepStr);
         programIdx = i + 1;
       } else if (arg.startsWith("-F")) {
-        fieldSepStr = processEscapes(arg.slice(2));
+        fieldSepStr = unescapeString(arg.slice(2));
         fieldSep = createFieldSepRegex(fieldSepStr);
         programIdx = i + 1;
       } else if (arg === "-v" && i + 1 < args.length) {
@@ -85,7 +86,7 @@ export const awkCommand2: RuntimeCommand = {
         const eqIdx = assignment.indexOf("=");
         if (eqIdx > 0) {
           const varName = assignment.slice(0, eqIdx);
-          const varValue = processEscapes(assignment.slice(eqIdx + 1));
+          const varValue = unescapeString(assignment.slice(eqIdx + 1));
           vars[varName] = varValue;
         }
         programIdx = i + 1;
@@ -349,18 +350,6 @@ export const awkCommand2: RuntimeCommand = {
     }
   },
 };
-
-function processEscapes(str: string): string {
-  return str
-    .replace(/\\t/g, "\t")
-    .replace(/\\n/g, "\n")
-    .replace(/\\r/g, "\r")
-    .replace(/\\b/g, "\b")
-    .replace(/\\f/g, "\f")
-    .replace(/\\a/g, "\x07") // bell
-    .replace(/\\v/g, "\v")
-    .replace(/\\\\/g, "\\");
-}
 
 function createFieldSepRegex(
   sep: string,

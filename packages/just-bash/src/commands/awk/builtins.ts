@@ -75,6 +75,8 @@ function boundedRegexReplace(
   let replacements = 0;
   for (const match of regex.matchAll(target)) {
     const index = match.index ?? 0;
+    // An empty match right after another match does not count
+    if (match[0] === "" && index === cursor && matchNumber > 0) continue;
     matchNumber++;
     output.append(target.slice(cursor, index));
     if (shouldReplace(matchNumber)) {
@@ -336,7 +338,8 @@ function createSubReplacement(
         result.append("\\");
         i += 2;
       } else {
-        result.append(replacement[i + 1]);
+        // The backslash of any other escape stays
+        result.append(replacement.slice(i, i + 2));
         i += 2;
       }
     } else if (replacement[i] === "&") {

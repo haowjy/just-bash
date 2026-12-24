@@ -55,10 +55,19 @@ export const exprCommand: RuntimeCommand = {
  * the number of characters.
  */
 function matchStart(text: string, pattern: string): string {
-  const regex = createUserRegex(`^(?:${translatePosixRegex(pattern, false)})`);
+  const regex = createUserRegex(
+    `^(?:${translatePosixRegex(pattern, false)})`,
+    "",
+    { longestMatch: true },
+  );
   const match = regex.match(text);
   if (/\\\(/.test(pattern)) return match?.[1] ?? "";
   return String(match ? Array.from(match[0]).length : 0);
+}
+
+/** An operand is a number only if all of it is one: "3 miles" is not. */
+function parseInteger(text: string): number {
+  return /^-?\d+$/.test(text) ? Number(text) : Number.NaN;
 }
 
 function evaluateExpr(
@@ -112,8 +121,8 @@ function evaluateExpr(
       if (["=", "!=", "<", ">", "<=", ">="].includes(op)) {
         i++;
         const right = parseAddSub();
-        const leftNum = parseInt(left, 10);
-        const rightNum = parseInt(right, 10);
+        const leftNum = parseInteger(left);
+        const rightNum = parseInteger(right);
         const isNumeric = !Number.isNaN(leftNum) && !Number.isNaN(rightNum);
 
         let result: boolean;
@@ -145,8 +154,8 @@ function evaluateExpr(
       if (op === "+" || op === "-") {
         i++;
         const right = parseMulDiv();
-        const leftNum = parseInt(left, 10);
-        const rightNum = parseInt(right, 10);
+        const leftNum = parseInteger(left);
+        const rightNum = parseInteger(right);
         if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) {
           throw new Error("non-integer argument");
         }
@@ -165,8 +174,8 @@ function evaluateExpr(
       if (op === "*" || op === "/" || op === "%") {
         i++;
         const right = parseMatch();
-        const leftNum = parseInt(left, 10);
-        const rightNum = parseInt(right, 10);
+        const leftNum = parseInteger(left);
+        const rightNum = parseInteger(right);
         if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) {
           throw new Error("non-integer argument");
         }
@@ -215,8 +224,8 @@ function evaluateExpr(
     if (token === "substr") {
       i++;
       const str = parsePrimary();
-      const pos = parseInt(parsePrimary(), 10);
-      const len = parseInt(parsePrimary(), 10);
+      const pos = parseInteger(parsePrimary());
+      const len = parseInteger(parsePrimary());
       if (Number.isNaN(pos) || Number.isNaN(len)) {
         throw new Error("non-integer argument");
       }

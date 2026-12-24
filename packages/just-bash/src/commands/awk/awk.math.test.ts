@@ -12,7 +12,7 @@ describe("awk math functions", () => {
     it("int() handles negative numbers", async () => {
       const env = new Bash();
       const result = await env.exec("echo '-3.7' | awk '{ print int($1) }'");
-      expect(result.stdout).toBe("-4\n");
+      expect(result.stdout).toBe("-3\n");
     });
 
     it("sqrt() calculates square root", async () => {

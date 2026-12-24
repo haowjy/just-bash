@@ -11,10 +11,15 @@ import {
 } from "../../../security/defense-context.js";
 import { utf8ByteLength } from "../../printf/escapes.js";
 import type { AwkArrayAccess, AwkExpr, AwkStmt, AwkVariable } from "../ast.js";
-import { formatPrintf } from "../builtins.js";
+import { formatPrintf } from "../printf.js";
 import type { AwkRuntimeContext } from "./context.js";
 import { evalExpr, setBlockExecutor } from "./expressions.js";
-import { isTruthy, toAwkString, toNumber } from "./type-coercion.js";
+import {
+  isPlainInteger,
+  isTruthy,
+  toAwkString,
+  toNumber,
+} from "./type-coercion.js";
 import { deleteArray, deleteArrayElement, getArray } from "./variables.js";
 
 // Register the block executor with expressions module (for user function calls)
@@ -207,21 +212,12 @@ async function executePrint(
     const val = await withDefenseContext(ctx, "print argument evaluation", () =>
       evalExpr(ctx, arg),
     );
-    // Use OFMT for numeric values (POSIX AWK behavior)
-    // Exception: integers are printed directly without OFMT formatting
-    // This matches real AWK behavior where `print 2292437248` outputs
-    // the full integer, not scientific notation
-    if (typeof val === "number") {
-      if (Number.isInteger(val) && Math.abs(val) < Number.MAX_SAFE_INTEGER) {
-        values.push(String(val));
-      } else {
-        values.push(
-          formatPrintf(ctx.OFMT, [val], ctx.maxOutputSize || undefined),
-        );
-      }
-    } else {
-      values.push(toAwkString(val));
-    }
+    // OFMT is for numbers that are not integers
+    values.push(
+      typeof val === "number" && !isPlainInteger(val)
+        ? formatPrintf(ctx.OFMT, [val], ctx.maxOutputSize || undefined)
+        : toAwkString(val),
+    );
   }
   const text = values.join(ctx.OFS) + ctx.ORS;
 
@@ -258,7 +254,6 @@ async function executePrintf(
       ),
     );
   }
-  // DEBUG: console.log("printf DEBUG:", JSON.stringify({formatStr, values}));
   const remainingOutput =
     ctx.maxOutputSize > 0
       ? Math.max(0, ctx.maxOutputSize - utf8ByteLength(ctx.output))

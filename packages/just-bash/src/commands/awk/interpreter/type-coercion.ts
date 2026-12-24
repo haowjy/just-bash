@@ -6,6 +6,7 @@
 
 import { rethrowFatalExecutionError } from "../../../fatal-execution-error.js";
 import { createUserRegex } from "../../../regex/index.js";
+import { formatNumber } from "../number-format.js";
 import type { AwkValue } from "./types.js";
 
 /**
@@ -42,14 +43,19 @@ export function toNumber(val: AwkValue): number {
   return Number.isNaN(n) ? 0 : n;
 }
 
+/** Whether print and string conversion write a number out in full. */
+export function isPlainInteger(val: number): boolean {
+  return Number.isInteger(val) && Math.abs(val) < Number.MAX_SAFE_INTEGER;
+}
+
 /**
- * Convert an AWK value to a string.
- * Numbers are formatted without trailing zeros.
+ * Convert an AWK value to a string. Numbers that are not integers get six
+ * digits, as with the default CONVFMT of %.6g.
  */
 export function toAwkString(val: AwkValue): string {
   if (typeof val === "string") return val;
-  if (Number.isInteger(val)) return String(val);
-  return String(val);
+  if (isPlainInteger(val)) return String(val);
+  return formatNumber("g", val, { flags: "", width: 0, precision: 6 });
 }
 
 /**

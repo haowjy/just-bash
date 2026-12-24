@@ -13,12 +13,24 @@ export interface RelativeOffset {
   offset: number;
 }
 
+// Next multiple address (GNU extension: ,~N)
+export interface NextMultiple {
+  multiple: number;
+}
+
+export interface PatternAddress {
+  pattern: string;
+  ignoreCase?: boolean; // /regexp/I
+  extendedRegex?: boolean;
+}
+
 export type SedAddress =
   | number
   | "$"
-  | { pattern: string }
+  | PatternAddress
   | StepAddress
-  | RelativeOffset;
+  | RelativeOffset
+  | NextMultiple;
 
 export interface AddressRange {
   start?: SedAddress;
@@ -308,7 +320,8 @@ export interface SedState {
   pendingFileReads: Array<{ filename: string; wholeFile: boolean }>;
   pendingFileWrites: Array<{ filename: string; content: string }>;
   // Range state tracking for pattern ranges like /start/,/end/
-  rangeStates: Map<string, RangeState>;
+  // Keyed by the command's own address: two commands may write the same one
+  rangeStates: Map<AddressRange, RangeState>;
   // Last used regex pattern for empty regex reuse (//)
   lastPattern?: string;
   // For cross-group branching: when a branch inside a group can't find its label
@@ -324,7 +337,7 @@ export interface SedState {
 // Range state tracking for pattern ranges like /start/,/end/
 export interface RangeState {
   active: boolean;
-  startLine?: number;
+  endLine?: number; // Unset while active: the range ends at a pattern
   completed?: boolean; // For numeric start ranges: once ended, don't reactivate
 }
 

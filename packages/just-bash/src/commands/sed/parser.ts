@@ -13,6 +13,11 @@ interface ParseResult {
 // @banned-pattern-ignore: V8 call-stack invariant for recursive sed group parsing
 const MAX_SAFE_SED_GROUP_DEPTH = 256;
 
+const ONE_ADDRESS_ONLY = {
+  command: null,
+  error: "command only uses one address",
+};
+
 class SedParser {
   private tokens: SedToken[] = [];
   private pos = 0;
@@ -261,8 +266,10 @@ class SedParser {
       case "N":
         return { command: { type: "nextAppend", address } };
       case "q":
+        if (address?.end !== undefined) return ONE_ADDRESS_ONLY;
         return { command: { type: "quit", address } };
       case "Q":
+        if (address?.end !== undefined) return ONE_ADDRESS_ONLY;
         return { command: { type: "quitSilent", address } };
       case "z":
         return { command: { type: "zap", address } };
@@ -455,7 +462,11 @@ class SedParser {
 
       case SedTokenType.PATTERN:
         this.advance();
-        return { pattern: token.pattern || (token.value as string) };
+        return {
+          pattern: token.pattern || (token.value as string),
+          ignoreCase: token.ignoreCase,
+          extendedRegex: this.extendedRegex,
+        };
 
       case SedTokenType.STEP:
         this.advance();
@@ -467,6 +478,10 @@ class SedParser {
       case SedTokenType.RELATIVE_OFFSET:
         this.advance();
         return { offset: token.offset || 0 };
+
+      case SedTokenType.NEXT_MULTIPLE:
+        this.advance();
+        return { multiple: token.multiple || 0 };
 
       default:
         return undefined;

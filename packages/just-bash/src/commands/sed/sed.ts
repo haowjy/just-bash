@@ -25,12 +25,7 @@ import {
   executeCommands,
 } from "./executor.js";
 import { parseMultipleScripts } from "./parser.js";
-import type {
-  RangeState,
-  SedCommand,
-  SedExecutionLimits,
-  SedState,
-} from "./types.js";
+import type { SedCommand, SedExecutionLimits, SedState } from "./types.js";
 
 const sedHelp = {
   name: "sed",
@@ -132,7 +127,7 @@ async function processContent(
   // Persistent state across all lines
   let holdSpace = "";
   let lastPattern: string | undefined;
-  const rangeStates = new Map<string, RangeState>();
+  const rangeStates: SedState["rangeStates"] = new Map();
 
   // For file I/O: track line positions for R command, accumulate writes
   const fileLineCache = new Map<string, string[]>();

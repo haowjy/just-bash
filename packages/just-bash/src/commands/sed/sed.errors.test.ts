@@ -89,7 +89,7 @@ describe("sed errors", () => {
     it("should error on malformed regex address", async () => {
       const env = createEnv();
       const result = await env.exec("sed '/foo d' /test/file.txt");
-      expect(result.stderr).toContain("command expected");
+      expect(result.stderr).toContain("unterminated address regex");
       expect(result.exitCode).toBe(1);
     });
 

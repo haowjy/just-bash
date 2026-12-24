@@ -22,6 +22,10 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
     "busybox-sed.tests:sed with N skipping lines past ranges on next cmds",
     "N command with ranges",
   ],
+  [
+    "busybox-sed.tests:sed 2d;2,1p (gnu compat)",
+    "GNU sed 4.9 prints nothing here",
+  ],
   ["busybox-sed.tests:sed NUL in command", "NUL bytes in command file"],
   ["busybox-sed.tests:sed subst+write", "w command with multiple files"],
   ["busybox-sed.tests:sed clusternewline", "insert/p command output ordering"],
@@ -50,18 +54,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
   [
     "pythonsed-unit.suite:syntax: terminating commands - aic",
     "#n special comment not supported",
-  ],
-  [
-    "pythonsed-unit.suite:regexp address: separators",
-    "custom regex delimiter \\x not supported",
-  ],
-  [
-    "pythonsed-unit.suite:regexp address: flags",
-    "/I case-insensitive flag not supported",
-  ],
-  [
-    "pythonsed-unit.suite:regexp address: address range with flag",
-    "/I case-insensitive flag not supported",
   ],
   [
     "pythonsed-unit.suite:empty addresses: address range",
@@ -118,10 +110,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
     "empty regex reuse and /I flag",
   ],
   ["pythonsed-unit.suite:F command", "F command with stdin (no filename)"],
-  [
-    "pythonsed-unit.suite:Change command c",
-    "multi-line c command with backslash continuation",
-  ],
 
   // ============================================================
   // PythonSed chang.suite - complex N/D/P scripts
@@ -154,18 +142,6 @@ const SKIP_TESTS: Map<string, string> = new Map<string, string>([
   [
     "pythonsed-chang.suite:Delete the LAST N-th line through the LAST M-th line of a datafile, where N is greater than M - 1.",
     "complex N/D branching",
-  ],
-  [
-    "pythonsed-chang.suite:Get every Nth line of a file - 1.",
-    "complex N/D branching",
-  ],
-  [
-    "pythonsed-chang.suite:Join every N lines to one - 1.",
-    "complex N/D branching",
-  ],
-  [
-    "pythonsed-chang.suite:Extract every IMG elements from an HTML file.",
-    "complex branching",
   ],
   [
     "pythonsed-chang.suite:Find failed instances without latter successful ones.",

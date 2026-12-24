@@ -34,7 +34,7 @@ const sedHelp = {
     "-n, --quiet, --silent  suppress automatic printing of pattern space",
     "-e script              add the script to commands to be executed",
     "-f script-file         read script from file",
-    "-i, --in-place         edit files in place",
+    "-i[SUFFIX], --in-place[=SUFFIX]  edit files in place, keeping a backup with SUFFIX",
     "-s, --separate         treat each file on its own",
     "-E, -r, --regexp-extended  use extended regular expressions",
     "    --help             display this help and exit",
@@ -187,7 +187,8 @@ export const sedCommand: RuntimeCommand = {
 
     const parsed = parseSedOptions(args);
     if ("error" in parsed) return parsed.error;
-    const { silent, extendedRegex, separate, inPlace, files } = parsed.options;
+    const { silent, extendedRegex, separate, inPlace, backupSuffix, files } =
+      parsed.options;
 
     const scripts: string[] = [];
     for (const script of parsed.options.scripts) {
@@ -272,9 +273,25 @@ export const sedCommand: RuntimeCommand = {
     ): ReturnType<typeof processContent> =>
       processContent(inputs, commands, effectiveSilent, output, sedFiles, ctx);
 
-    // Replace a file edited with -i
+    // Replace a file edited with -i, after keeping its backup
     const replaceFile = async (file: string, text: string): Promise<void> => {
       const path = ctx.fs.resolvePath(ctx.cwd, file);
+      if (backupSuffix !== "") {
+        const backup = ctx.fs.resolvePath(
+          ctx.cwd,
+          backupSuffix.includes("*")
+            ? backupSuffix.replaceAll("*", () => file)
+            : file + backupSuffix,
+        );
+        if (backup !== path) {
+          await withDefenseContext("old backup removal", () =>
+            ctx.fs.rm(backup, { force: true }),
+          );
+          await withDefenseContext("in-place backup", () =>
+            ctx.fs.cp(path, backup),
+          );
+        }
+      }
       await withDefenseContext("in-place output write", () =>
         writeFileReplacingSymlink(ctx.fs, path, text),
       );

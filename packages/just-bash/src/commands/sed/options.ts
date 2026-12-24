@@ -9,6 +9,8 @@ export interface SedOptions {
   /** Treat each input file on its own (-s), as -i always does */
   separate: boolean;
   inPlace: boolean;
+  /** What -i adds to the name of the backup, or puts in it for each * */
+  backupSuffix: string;
   files: string[];
 }
 
@@ -39,6 +41,7 @@ export function parseSedOptions(
     extendedRegex: false,
     separate: false,
     inPlace: false,
+    backupSuffix: "",
     files: [],
   };
   // Takes one option with the value attached to it, or its next argument
@@ -48,7 +51,10 @@ export function parseSedOptions(
     else if (letter === "s") options.separate = true;
     else if (letter === "e") options.scripts.push({ text: value ?? "" });
     else if (letter === "f") options.scripts.push({ file: value ?? "" });
-    else if (letter === "i") options.inPlace = true;
+    else if (letter === "i") {
+      options.inPlace = true;
+      options.backupSuffix = value ?? "";
+    }
     // u: output is never held back here
   };
 

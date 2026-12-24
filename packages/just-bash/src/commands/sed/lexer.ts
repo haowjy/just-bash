@@ -16,6 +16,7 @@ export enum SedTokenType {
   PATTERN = "PATTERN", // /regex/
   STEP = "STEP", // first~step
   RELATIVE_OFFSET = "RELATIVE_OFFSET", // +N (GNU extension: ,+N range)
+  NEXT_MULTIPLE = "NEXT_MULTIPLE", // ~N (GNU extension: ,~N range)
 
   // Structure
   LBRACE = "LBRACE", // {
@@ -63,6 +64,8 @@ export interface SedToken {
   first?: number; // for step address
   step?: number; // for step address
   offset?: number; // for relative offset address (+N)
+  multiple?: number; // for next multiple address (~N)
+  ignoreCase?: boolean; // for pattern address (/regexp/I)
   line: number;
   column: number;
 }
@@ -274,8 +277,13 @@ export class SedLexer {
       return this.readRelativeOffset();
     }
 
-    // Pattern address /regex/
-    if (ch === "/") {
+    // Next multiple address ~N (GNU extension for ,~N ranges)
+    if (ch === "~" && this.isDigit(this.input[this.pos + 1] || "")) {
+      return this.readNextMultiple();
+    }
+
+    // Pattern address /regex/ or \cregexc, where c is any character
+    if (ch === "/" || ch === "\\") {
       return this.readPattern();
     }
 
@@ -344,28 +352,90 @@ export class SedLexer {
     };
   }
 
+  private readNextMultiple(): SedToken {
+    const startLine = this.line;
+    const startColumn = this.column;
+    this.advance(); // skip ~
+    let numStr = "";
+
+    while (this.isDigit(this.peek())) {
+      numStr += this.advance();
+    }
+
+    const multiple = parseInt(numStr, 10);
+    return {
+      type: SedTokenType.NEXT_MULTIPLE,
+      value: `~${multiple}`,
+      multiple,
+      line: startLine,
+      column: startColumn,
+    };
+  }
+
   private readPattern(): SedToken {
     const startLine = this.line;
     const startColumn = this.column;
-    this.advance(); // skip opening /
+    if (this.peek() === "\\") {
+      this.advance();
+    }
+    const delimiter = this.advance();
+    const pattern = this.readRegex(delimiter);
+    if (pattern === null) {
+      return {
+        type: SedTokenType.ERROR,
+        value: "unterminated address regex",
+        line: startLine,
+        column: startColumn,
+      };
+    }
+    const ignoreCase = this.peek() === "I";
+    if (ignoreCase) {
+      this.advance();
+    }
+
+    return {
+      type: SedTokenType.PATTERN,
+      value: pattern,
+      pattern,
+      ignoreCase,
+      line: startLine,
+      column: startColumn,
+    };
+  }
+
+  /**
+   * Read a regex up to and including its delimiter.
+   * Returns null if a newline or the end comes first.
+   */
+  private readRegex(delimiter: string): string | null {
     let pattern = "";
     let inBracket = false;
-
     while (this.pos < this.input.length) {
       const ch = this.peek();
 
       // Check for end of pattern (delimiter outside brackets)
-      if (ch === "/" && !inBracket) {
+      if (ch === delimiter && !inBracket) {
         break;
       }
 
       if (ch === "\\") {
-        pattern += this.advance();
+        this.advance(); // consume backslash
         if (this.pos < this.input.length && this.peek() !== "\n") {
-          pattern += this.advance();
+          const escaped = this.peek();
+          // Only convert escaped delimiter to literal outside of bracket expressions
+          // Inside brackets, keep the backslash for BRE escape sequences
+          if (escaped === delimiter && !inBracket) {
+            // Escaped delimiter becomes literal delimiter in pattern
+            pattern += this.advance();
+          } else {
+            // Keep backslash + escaped char for other escapes
+            pattern += "\\";
+            pattern += this.advance();
+          }
+        } else {
+          pattern += "\\";
         }
       } else if (ch === "\n") {
-        // Unterminated pattern
         break;
       } else if (ch === "[" && !inBracket) {
         inBracket = true;
@@ -385,17 +455,9 @@ export class SedLexer {
       }
     }
 
-    if (this.peek() === "/") {
-      this.advance(); // skip closing /
-    }
-
-    return {
-      type: SedTokenType.PATTERN,
-      value: pattern,
-      pattern,
-      line: startLine,
-      column: startColumn,
-    };
+    if (this.peek() !== delimiter) return null;
+    this.advance(); // skip delimiter
+    return pattern;
   }
 
   private readLabelDef(): SedToken {
@@ -560,55 +622,8 @@ export class SedLexer {
       };
     }
 
-    // Read pattern (handle bracket expressions where delimiter is literal)
-    let pattern = "";
-    let inBracket = false;
-    while (this.pos < this.input.length) {
-      const ch = this.peek();
-
-      // Check for end of pattern (delimiter outside brackets)
-      if (ch === delimiter && !inBracket) {
-        break;
-      }
-
-      if (ch === "\\") {
-        this.advance(); // consume backslash
-        if (this.pos < this.input.length && this.peek() !== "\n") {
-          const escaped = this.peek();
-          // Only convert escaped delimiter to literal outside of bracket expressions
-          // Inside brackets, keep the backslash for BRE escape sequences
-          if (escaped === delimiter && !inBracket) {
-            // Escaped delimiter becomes literal delimiter in pattern
-            pattern += this.advance();
-          } else {
-            // Keep backslash + escaped char for other escapes
-            pattern += "\\";
-            pattern += this.advance();
-          }
-        } else {
-          pattern += "\\";
-        }
-      } else if (ch === "\n") {
-        break;
-      } else if (ch === "[" && !inBracket) {
-        inBracket = true;
-        pattern += this.advance();
-        // Handle negation and literal ] at start of bracket
-        if (this.peek() === "^") {
-          pattern += this.advance();
-        }
-        if (this.peek() === "]") {
-          pattern += this.advance(); // ] at start is literal
-        }
-      } else if (ch === "]" && inBracket) {
-        inBracket = false;
-        pattern += this.advance();
-      } else {
-        pattern += this.advance();
-      }
-    }
-
-    if (this.peek() !== delimiter) {
+    const pattern = this.readRegex(delimiter);
+    if (pattern === null) {
       return {
         type: SedTokenType.ERROR,
         value: "unterminated substitution pattern",
@@ -616,7 +631,6 @@ export class SedLexer {
         column: startColumn,
       };
     }
-    this.advance(); // skip middle delimiter
 
     // Read replacement
     let replacement = "";

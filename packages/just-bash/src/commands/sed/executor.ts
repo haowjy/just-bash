@@ -99,18 +99,12 @@ function isStepAddress(address: SedAddress): address is StepAddress {
   return typeof address === "object" && "first" in address && "step" in address;
 }
 
-function isRelativeOffset(
-  address: SedAddress,
-): address is import("./types.js").RelativeOffset {
-  return typeof address === "object" && "offset" in address;
-}
-
 function matchesAddress(
   address: SedAddress,
   lineNum: number,
   totalLines: number,
   line: string,
-  state?: SedState,
+  state: SedState,
 ): boolean {
   if (address === "$") {
     return lineNum === totalLines;
@@ -128,13 +122,17 @@ function matchesAddress(
     try {
       // Handle empty pattern (reuse last pattern)
       let rawPattern = address.pattern;
-      if (rawPattern === "" && state?.lastPattern) {
+      if (rawPattern === "" && state.lastPattern) {
         rawPattern = state.lastPattern;
-      } else if (rawPattern !== "" && state) {
+      } else if (rawPattern !== "") {
         // Track this pattern for future empty regex reuse
         state.lastPattern = rawPattern;
       }
-      const regex = compileSedRegex(rawPattern);
+      const regex = compileSedRegex(
+        rawPattern,
+        address.extendedRegex,
+        address.ignoreCase ? "i" : "",
+      );
       return regex.test(line);
     } catch (error) {
       rethrowFatalExecutionError(error);
@@ -145,18 +143,29 @@ function matchesAddress(
 }
 
 /**
- * Serialize an address range to a string for use as a map key.
+ * The line a range that starts at `lineNum` ends on, or undefined when it ends
+ * at the next line that matches a pattern.
  */
-function serializeRange(range: AddressRange): string {
-  const serializeAddr = (addr: SedAddress | undefined): string => {
-    if (addr === undefined) return "undefined";
-    if (addr === "$") return "$";
-    if (typeof addr === "number") return String(addr);
-    if ("pattern" in addr) return `/${addr.pattern}/`;
-    if ("first" in addr) return `${addr.first}~${addr.step}`;
-    return "unknown";
-  };
-  return `${serializeAddr(range.start)},${serializeAddr(range.end)}`;
+function rangeEndLine(
+  end: SedAddress,
+  lineNum: number,
+  totalLines: number,
+): number | undefined {
+  if (typeof end === "number") return end;
+  if (end === "$") return totalLines;
+  if ("offset" in end) return lineNum + end.offset;
+  if ("first" in end) {
+    const { first, step } = end;
+    if (step <= 0 || lineNum <= first) return first;
+    return first + Math.ceil((lineNum - first) / step) * step;
+  }
+  if ("multiple" in end) {
+    // GNU: a range that starts on a multiple ends at the one after it
+    return end.multiple > 0
+      ? (Math.floor(lineNum / end.multiple) + 1) * end.multiple
+      : lineNum;
+  }
+  return undefined;
 }
 
 function isInRangeInternal(
@@ -164,185 +173,58 @@ function isInRangeInternal(
   lineNum: number,
   totalLines: number,
   line: string,
-  rangeStates?: Map<string, import("./types.js").RangeState>,
-  state?: SedState,
+  state: SedState,
 ): boolean {
-  if (!range || (!range.start && !range.end)) {
+  if (range?.start === undefined) {
     return true; // No address means match all lines
   }
-
-  const start = range.start;
-  const end = range.end;
-
-  if (start !== undefined && end === undefined) {
-    // Single address
+  const { start, end } = range;
+  if (end === undefined) {
     return matchesAddress(start, lineNum, totalLines, line, state);
   }
 
-  if (start !== undefined && end !== undefined) {
-    // Address range - needs state tracking for pattern addresses
-    const hasPatternStart = typeof start === "object" && "pattern" in start;
-    const hasPatternEnd = typeof end === "object" && "pattern" in end;
-    const hasRelativeEnd = isRelativeOffset(end);
-
-    // Handle relative offset end address (GNU extension: /pattern/,+N)
-    if (hasRelativeEnd && rangeStates) {
-      const rangeKey = serializeRange(range);
-      let rangeState = rangeStates.get(rangeKey);
-
-      if (!rangeState) {
-        rangeState = { active: false };
-        rangeStates.set(rangeKey, rangeState);
-      }
-
-      if (!rangeState.active) {
-        // Not in range yet - check if start matches
-        // For relative offset ranges, allow restarting (don't check completed)
-        const startMatches = matchesAddress(
-          start,
-          lineNum,
-          totalLines,
-          line,
-          state,
-        );
-
-        if (startMatches) {
-          rangeState.active = true;
-          rangeState.startLine = lineNum;
-          rangeStates.set(rangeKey, rangeState);
-
-          // Check if offset is 0 (match only the start line)
-          if (end.offset === 0) {
-            rangeState.active = false;
-            rangeStates.set(rangeKey, rangeState);
-          }
-          return true;
-        }
-        return false;
-      } else {
-        // Already in range - check if we've matched enough lines
-        const startLine = rangeState.startLine || lineNum;
-        if (lineNum >= startLine + end.offset) {
-          // This is the last line in the range
-          rangeState.active = false;
-          rangeStates.set(rangeKey, rangeState);
-        }
-        return true;
-      }
-    }
-
-    // If both are numeric, check for backward range (need state tracking)
-    if (!hasPatternStart && !hasPatternEnd && !hasRelativeEnd) {
-      const startNum =
-        typeof start === "number" ? start : start === "$" ? totalLines : 1;
-      const endNum =
-        typeof end === "number" ? end : end === "$" ? totalLines : totalLines;
-
-      // For forward ranges (start <= end), use simple check
-      if (startNum <= endNum) {
-        return lineNum >= startNum && lineNum <= endNum;
-      }
-
-      // For backward ranges (start > end), use state tracking
-      // GNU sed behavior: match only when start is first reached/passed
-      if (rangeStates) {
-        const rangeKey = serializeRange(range);
-        let rangeState = rangeStates.get(rangeKey);
-
-        if (!rangeState) {
-          rangeState = { active: false };
-          rangeStates.set(rangeKey, rangeState);
-        }
-
-        if (!rangeState.completed) {
-          if (lineNum >= startNum) {
-            rangeState.completed = true;
-            rangeStates.set(rangeKey, rangeState);
-            return true;
-          }
-        }
-        return false;
-      }
-
-      // Fallback: no state tracking available, can't handle backward range
-      return false;
-    }
-
-    // For pattern ranges, use state tracking
-    if (rangeStates) {
-      const rangeKey = serializeRange(range);
-      let rangeState = rangeStates.get(rangeKey);
-
-      if (!rangeState) {
-        rangeState = { active: false };
-        rangeStates.set(rangeKey, rangeState);
-      }
-
-      if (!rangeState.active) {
-        // Not in range yet - check if start matches
-        // For numeric start addresses, GNU sed activates the range if lineNum >= start
-        // (this handles the case where line N was deleted before this command was reached)
-        // But don't reactivate if the range was already completed
-        if (rangeState.completed) {
-          return false;
-        }
-
-        let startMatches = false;
-        if (typeof start === "number") {
-          startMatches = lineNum >= start;
-        } else {
-          startMatches = matchesAddress(
-            start,
-            lineNum,
-            totalLines,
-            line,
-            state,
-          );
-        }
-
-        if (startMatches) {
-          rangeState.active = true;
-          rangeState.startLine = lineNum;
-          rangeStates.set(rangeKey, rangeState);
-
-          // Check if end also matches on the same line
-          if (matchesAddress(end, lineNum, totalLines, line, state)) {
-            rangeState.active = false;
-            // Mark as completed for numeric start ranges
-            if (typeof start === "number") {
-              rangeState.completed = true;
-            }
-            rangeStates.set(rangeKey, rangeState);
-          }
-          return true;
-        }
-        return false;
-      } else {
-        // Already in range - check if end matches
-        if (matchesAddress(end, lineNum, totalLines, line, state)) {
-          rangeState.active = false;
-          // Mark as completed for numeric start ranges
-          if (typeof start === "number") {
-            rangeState.completed = true;
-          }
-          rangeStates.set(rangeKey, rangeState);
-        }
-        return true;
-      }
-    }
-
-    // Fallback for no range state tracking (shouldn't happen)
-    const startMatches = matchesAddress(
-      start,
-      lineNum,
-      totalLines,
-      line,
-      state,
-    );
-    return startMatches;
+  let rangeState = state.rangeStates.get(range);
+  if (!rangeState) {
+    // 0,/regexp/ is open before the first line, so the pattern can match there
+    rangeState = { active: start === 0 };
+    state.rangeStates.set(range, rangeState);
   }
 
-  return true;
+  if (rangeState.active) {
+    const { endLine } = rangeState;
+    if (endLine === undefined) {
+      rangeState.active = !matchesAddress(
+        end,
+        lineNum,
+        totalLines,
+        line,
+        state,
+      );
+    } else {
+      rangeState.active = lineNum < endLine;
+    }
+    rangeState.completed = !rangeState.active && typeof start === "number";
+    // N or n may have read past the end before this command ran
+    // (GNU counts that line in unless the end is a line number)
+    return typeof end !== "number" || lineNum <= end;
+  }
+
+  if (typeof start !== "number") {
+    if (!matchesAddress(start, lineNum, totalLines, line, state)) return false;
+  } else if (rangeState.completed || lineNum < start) {
+    return false;
+  }
+
+  const endLine = rangeEndLine(end, lineNum, totalLines);
+  if (endLine === undefined || endLine > lineNum) {
+    rangeState.active = true;
+    rangeState.endLine = endLine;
+    return true;
+  }
+  rangeState.completed = typeof start === "number";
+  // A range that ends before it starts is one line. When its first line went by
+  // without reaching this command, it still opens, but only up to its end.
+  return typeof start !== "number" || lineNum === start || lineNum === endLine;
 }
 
 function isInRange(
@@ -350,17 +232,9 @@ function isInRange(
   lineNum: number,
   totalLines: number,
   line: string,
-  rangeStates?: Map<string, import("./types.js").RangeState>,
-  state?: SedState,
+  state: SedState,
 ): boolean {
-  const result = isInRangeInternal(
-    range,
-    lineNum,
-    totalLines,
-    line,
-    rangeStates,
-    state,
-  );
+  const result = isInRangeInternal(range, lineNum, totalLines, line, state);
 
   // Handle negation modifier
   if (range?.negated) {
@@ -543,16 +417,7 @@ function executeCommand(
   }
 
   // Check if command applies to current line
-  if (
-    !isInRange(
-      cmd.address,
-      lineNumber,
-      totalLines,
-      patternSpace,
-      state.rangeStates,
-      state,
-    )
-  ) {
+  if (!isInRange(cmd.address, lineNumber, totalLines, patternSpace, state)) {
     return;
   }
 
@@ -653,8 +518,11 @@ function executeCommand(
       break;
 
     case "change":
-      recordBufferedOutput(state, cmd.text, limits);
-      state.output.push({ text: cmd.text });
+      // The text of a range is printed once, at its end
+      if (!cmd.address || !state.rangeStates.get(cmd.address)?.active) {
+        recordBufferedOutput(state, cmd.text, limits);
+        state.output.push({ text: cmd.text });
+      }
       state.deleted = true;
       break;
 
@@ -896,7 +764,6 @@ export function executeCommands(
           state.lineNumber,
           state.totalLines,
           state.patternSpace,
-          state.rangeStates,
           state,
         )
       ) {
@@ -921,7 +788,6 @@ export function executeCommands(
           state.lineNumber,
           state.totalLines,
           state.patternSpace,
-          state.rangeStates,
           state,
         )
       ) {
@@ -953,7 +819,6 @@ export function executeCommands(
           state.lineNumber,
           state.totalLines,
           state.patternSpace,
-          state.rangeStates,
           state,
         )
       ) {
@@ -985,7 +850,6 @@ export function executeCommands(
           state.lineNumber,
           state.totalLines,
           state.patternSpace,
-          state.rangeStates,
           state,
         )
       ) {
@@ -1021,7 +885,6 @@ export function executeCommands(
           state.lineNumber,
           state.totalLines,
           state.patternSpace,
-          state.rangeStates,
           state,
         )
       ) {
@@ -1056,7 +919,6 @@ export function executeCommands(
           state.lineNumber,
           state.totalLines,
           state.patternSpace,
-          state.rangeStates,
           state,
         )
       ) {

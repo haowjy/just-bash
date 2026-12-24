@@ -102,11 +102,10 @@ describe("sed commands", () => {
       expect(result.stdout).toBe("alpha\nreplaced\ngamma\ndelta\n");
     });
 
-    it("should change each line in range", async () => {
+    it("should change a range to one text", async () => {
       const env = createEnv();
       const result = await env.exec("sed '2,3c replaced' /test/alpha.txt");
-      // c replaces each matched line
-      expect(result.stdout).toBe("alpha\nreplaced\nreplaced\ndelta\n");
+      expect(result.stdout).toBe("alpha\nreplaced\ndelta\n");
     });
   });
 

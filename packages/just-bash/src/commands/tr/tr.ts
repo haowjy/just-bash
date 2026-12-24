@@ -35,7 +35,7 @@ const trHelp = {
   [:graph:]   all printable characters except space
   [:cntrl:]   all control characters
   [:xdigit:]  all hexadecimal digits
-  \\n, \\t, \\r  escape sequences`,
+  \\n, \\t, \\r, \\\\, \\NNN  escape sequences`,
 };
 
 // POSIX character class definitions (Map prevents prototype pollution)
@@ -67,6 +67,32 @@ const POSIX_CLASSES = new Map<string, string>([
   ["[:upper:]", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"],
   ["[:xdigit:]", "0123456789ABCDEFabcdef"],
 ]);
+
+const ESCAPES: ReadonlyMap<string, string> = new Map([
+  ["a", "\x07"],
+  ["b", "\b"],
+  ["f", "\f"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+  ["v", "\v"],
+]);
+
+/** One character of a SET, which may be escaped, and where the next starts. */
+function readCharacter(set: string[], i: number): [string, number] {
+  if (set[i] !== "\\" || i + 1 >= set.length) return [set[i], i + 1];
+  // \NNN: up to three octal digits, as far as they fit in a byte
+  let code = 0;
+  let end = i + 1;
+  while (end < i + 4 && set[end] >= "0" && set[end] <= "7") {
+    const next = code * 8 + Number(set[end]);
+    if (next > 255) break;
+    code = next;
+    end++;
+  }
+  if (end > i + 1) return [String.fromCharCode(code), end];
+  return [ESCAPES.get(set[i + 1]) ?? set[i + 1], i + 2];
+}
 
 /** Expand a SET into its characters, each a whole code point. */
 function expandRange(
@@ -115,43 +141,29 @@ function expandRange(
       if (found) continue;
     }
 
-    // Handle escape sequences
-    if (set[i] === "\\" && i + 1 < set.length) {
-      const next = set[i + 1];
-      if (next === "n") {
-        append("\n");
-      } else if (next === "t") {
-        append("\t");
-      } else if (next === "r") {
-        append("\r");
-      } else {
-        append(next);
-      }
-      i += 2;
+    const [first, afterFirst] = readCharacter(set, i);
+    if (set[afterFirst] !== "-" || afterFirst + 1 >= set.length) {
+      append(first);
+      i = afterFirst;
       continue;
     }
 
-    // Handle character ranges like a-z
-    if (i + 2 < set.length && set[i + 1] === "-") {
-      const start = set[i].codePointAt(0) as number;
-      const end = set[i + 2].codePointAt(0) as number;
-      const rangeLength = end >= start ? end - start + 1 : 0;
-      useIterations(rangeLength);
-      if (rangeLength > maxLength - length) {
-        throw new ExecutionLimitError(
-          `tr: expanded SET exceeds string length limit (${maxLength})`,
-          "string_length",
-        );
-      }
-      for (let code = start; code <= end; code++) {
-        append(String.fromCodePoint(code));
-      }
-      i += 3;
-      continue;
+    // A range like a-z
+    const [last, afterLast] = readCharacter(set, afterFirst + 1);
+    const start = first.codePointAt(0) as number;
+    const end = last.codePointAt(0) as number;
+    const rangeLength = end >= start ? end - start + 1 : 0;
+    useIterations(rangeLength);
+    if (rangeLength > maxLength - length) {
+      throw new ExecutionLimitError(
+        `tr: expanded SET exceeds string length limit (${maxLength})`,
+        "string_length",
+      );
     }
-
-    append(set[i]);
-    i++;
+    for (let code = start; code <= end; code++) {
+      append(String.fromCodePoint(code));
+    }
+    i = afterLast;
   }
 
   return result;

@@ -121,7 +121,7 @@ function combinePatterns(
     };
   }
   if (mode === "basic") {
-    // BRE spells alternation `\|`; escapeRegexForBasicGrep turns it into `|`.
+    // A basic regex spells alternation `\|`
     return { pattern: patterns.join("\\|"), mode };
   }
   return { pattern: patterns.map((p) => `(?:${p})`).join("|"), mode };

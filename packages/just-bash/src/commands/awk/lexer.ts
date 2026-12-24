@@ -121,25 +121,6 @@ export interface Token {
 }
 
 /**
- * Expand POSIX character classes in regex patterns
- */
-function expandPosixClasses(pattern: string): string {
-  return pattern
-    .replace(/\[\[:space:\]\]/g, "[ \\t\\n\\r\\f\\v]")
-    .replace(/\[\[:blank:\]\]/g, "[ \\t]")
-    .replace(/\[\[:alpha:\]\]/g, "[a-zA-Z]")
-    .replace(/\[\[:digit:\]\]/g, "[0-9]")
-    .replace(/\[\[:alnum:\]\]/g, "[a-zA-Z0-9]")
-    .replace(/\[\[:upper:\]\]/g, "[A-Z]")
-    .replace(/\[\[:lower:\]\]/g, "[a-z]")
-    .replace(/\[\[:punct:\]\]/g, "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\]\\\\^_`{|}~]")
-    .replace(/\[\[:xdigit:\]\]/g, "[0-9A-Fa-f]")
-    .replace(/\[\[:graph:\]\]/g, "[!-~]")
-    .replace(/\[\[:print:\]\]/g, "[ -~]")
-    .replace(/\[\[:cntrl:\]\]/g, "[\\x00-\\x1f\\x7f]");
-}
-
-/**
  * Tokens after which a newline does not terminate a statement. Mirrors POSIX
  * awk's grammar — the newline is whitespace when it immediately follows any
  * of these. Without this, multi-line idioms like
@@ -404,8 +385,7 @@ export class AwkLexer {
       this.advance(); // skip closing /
     }
 
-    // Expand POSIX character classes
-    pattern = expandPosixClasses(decodeRegexBytes(pattern));
+    pattern = decodeRegexBytes(pattern);
 
     return {
       type: TokenType.REGEX,

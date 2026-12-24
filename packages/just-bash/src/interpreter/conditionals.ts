@@ -17,6 +17,7 @@ import { Parser } from "../parser/parser.js";
 import {
   createUserRegex,
   DEFAULT_MAX_REGEX_PATTERN_LENGTH,
+  POSIX_CLASSES,
 } from "../regex/index.js";
 import type { ExecResult } from "../types.js";
 import { evaluateArithmetic } from "./arithmetic.js";
@@ -1243,7 +1244,7 @@ function convertPosixCharClass(
       const endPos = findNextMarkerPosition(state.posixCloses, i + 2);
       if (endPos !== -1) {
         const className = pattern.slice(i + 2, endPos);
-        classContent += posixClassToJsClass(className);
+        classContent += POSIX_CLASSES.get(className) ?? "";
         skippedBracketConstruct = true;
         i = endPos + 2;
         continue;
@@ -1324,28 +1325,4 @@ function convertPosixCharClass(
 
   result += "]";
   return { converted: result, endIndex: i };
-}
-
-/**
- * Convert POSIX character class name to JS regex equivalent.
- */
-function posixClassToJsClass(className: string): string {
-  const mapping = new Map<string, string>([
-    ["alnum", "a-zA-Z0-9"],
-    ["alpha", "a-zA-Z"],
-    ["ascii", "\\x00-\\x7F"],
-    ["blank", " \\t"],
-    ["cntrl", "\\x00-\\x1F\\x7F"],
-    ["digit", "0-9"],
-    ["graph", "!-~"],
-    ["lower", "a-z"],
-    ["print", " -~"],
-    ["punct", "!-/:-@\\[-`{-~"],
-    ["space", " \\t\\n\\r\\f\\v"],
-    ["upper", "A-Z"],
-    ["word", "a-zA-Z0-9_"],
-    ["xdigit", "0-9A-Fa-f"],
-  ]);
-
-  return mapping.get(className) ?? "";
 }

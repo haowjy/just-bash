@@ -330,7 +330,7 @@ describe("linear-time pattern, glob, and regex scans", () => {
 
       // Valid POSIX class followed by unclosed [:
       const rxMixed = patternToRegex("[[:digit:][:[:a]", true, false);
-      expect(rxMixed).toContain("0-9");
+      expect(rxMixed).toContain("[:digit:]");
     });
   });
 

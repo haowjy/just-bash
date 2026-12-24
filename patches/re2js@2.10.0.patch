@@ -1,0 +1,211 @@
+diff --git a/build/index.js b/build/index.js
+index 3528a15952e3f207e6ff4c6a2c737cbfe4571ef1..bf75b2994c37c4397a84c0a8bad11e37aeb90a05 100644
+--- a/build/index.js
++++ b/build/index.js
+@@ -656,7 +656,7 @@ const FAST_PATH_TABLE_SIZE = 256;
+ * CPU branch mispredictions when scanning large strings.
+ */
+ const WORD_RUNE_TABLE = new Uint8Array(FAST_PATH_TABLE_SIZE);
+-for (let i = 0; i < FAST_PATH_TABLE_SIZE; i++) WORD_RUNE_TABLE[i] = 97 <= i && i <= 122 || 65 <= i && i <= 90 || 48 <= i && i <= 57 || i === 95 ? 1 : 0;
++for (let i = 0; i < FAST_PATH_TABLE_SIZE; i++) WORD_RUNE_TABLE[i] = 97 <= i && i <= 122 || 65 <= i && i <= 90 || 48 <= i && i <= 57 || i === 95 || i === 170 || i === 181 || i === 186 || i >= 192 && i !== 215 && i !== 247 ? 1 : 0;
+ let cachedNativeEncoder = null;
+ let cachedNativeDecoder = null;
+ /**
+@@ -757,7 +757,7 @@ var Utils = class Utils {
+ 		return String.fromCodePoint(r);
+ 	}
+ 	static isWordRune(r) {
+-		return r < FAST_PATH_TABLE_SIZE ? WORD_RUNE_TABLE[r] === 1 : false;
++		return r < FAST_PATH_TABLE_SIZE ? WORD_RUNE_TABLE[r] === 1 : Unicode.is32(UnicodeTables.CATEGORIES.get("Alphabetic"), r) || Unicode.is32(UnicodeTables.CATEGORIES.get("Nd"), r);
+ 	}
+ 	static emptyOpContext(r1, r2) {
+ 		let op = 0;
+@@ -1147,8 +1147,12 @@ var MachineUTF16Input = class extends MachineInputBase {
+ 	}
+ 	context(pos) {
+ 		pos += this.start;
+-		const r1 = pos > this.start && pos <= this.end ? this.charSequence.charCodeAt(pos - 1) : -1;
+-		const r2 = pos < this.end ? this.charSequence.charCodeAt(pos) : -1;
++		let r1 = pos > this.start && pos <= this.end ? this.charSequence.charCodeAt(pos - 1) : -1;
++		if (r1 >= Unicode.MIN_LOW_SURROGATE && r1 <= Unicode.MAX_LOW_SURROGATE && pos - 2 >= this.start) {
++			const pair = this.charSequence.codePointAt(pos - 2);
++			if (pair > Unicode.MAX_BMP) r1 = pair;
++		}
++		const r2 = pos < this.end ? this.step(pos - this.start) >> 3 : -1;
+ 		return Utils.emptyOpContext(r1, r2);
+ 	}
+ 	prefixLength(re2) {
+@@ -2270,6 +2274,7 @@ var DFA = class DFA {
+ 	}
+ 	computeRuneClasses() {
+ 		const bounds = /* @__PURE__ */ new Set();
++		this.splitWords = false;
+ 		const addRange = (lo, hi) => {
+ 			bounds.add(lo);
+ 			bounds.add(hi + 1);
+@@ -2289,24 +2294,23 @@ var DFA = class DFA {
+ 					break;
+ 				case Inst.EMPTY_WIDTH:
+ 					if ((inst.arg & (Utils.EMPTY_BEGIN_LINE | Utils.EMPTY_END_LINE)) !== 0) addRange(10, 10);
+-					if ((inst.arg & (Utils.EMPTY_WORD_BOUNDARY | Utils.EMPTY_NO_WORD_BOUNDARY)) !== 0) {
+-						addRange(48, 57);
+-						addRange(65, 90);
+-						addRange(95, 95);
+-						addRange(97, 122);
+-					}
++					if ((inst.arg & (Utils.EMPTY_WORD_BOUNDARY | Utils.EMPTY_NO_WORD_BOUNDARY)) !== 0) this.splitWords = true;
+ 			}
+ 		}
+ 		bounds.delete(0);
+ 		this.classBounds = Int32Array.from(bounds).sort();
+-		this.numClasses = this.classBounds.length + 1;
++		this.numClasses = (this.classBounds.length + 1) * (this.splitWords ? 2 : 1);
+ 		const latin1Class = new Int32Array(Unicode.MAX_LATIN1 + 1);
+-		for (let r = 0; r <= Unicode.MAX_LATIN1; r++) latin1Class[r] = this.searchClass(r);
++		for (let r = 0; r <= Unicode.MAX_LATIN1; r++) latin1Class[r] = this.findClass(r);
+ 		this.latin1Class = latin1Class;
+ 	}
+ 	runeClass(r) {
+ 		if (r <= Unicode.MAX_LATIN1) return this.latin1Class[r];
+-		return this.searchClass(r);
++		return this.findClass(r);
++	}
++	findClass(r) {
++		const cls = this.searchClass(r);
++		return this.splitWords ? cls * 2 + (Utils.isWordRune(r) ? 1 : 0) : cls;
+ 	}
+ 	searchClass(r) {
+ 		const bounds = this.classBounds;
+@@ -4236,32 +4240,35 @@ var CharGroup = class {
+ 		this.cls = cls;
+ 	}
+ };
++/** A class in every script, as glibc has it in a UTF-8 locale: ASCII ranges and Unicode properties. */
++var UnicodeGroup = class {
++	constructor(sign, ranges, properties) {
++		this.sign = sign;
++		this.ranges = ranges;
++		this.properties = properties;
++		// Case folding leads out of these two only
++		this.folded = !properties.includes("Uppercase") && !properties.includes("Lowercase");
++	}
++	get cls() {
++		if (this.cached === void 0) {
++			const cls = new CharClass().appendClass(this.ranges);
++			for (const name of this.properties) cls.appendTable(UnicodeTables.CATEGORIES.get(name));
++			this.cached = cls.cleanClass().toArray();
++		}
++		return this.cached;
++	}
++};
++/** Unicode spaces. glibc leaves out the no-break ones. */
++const WIDE_BLANKS = [5760, 5760, 8192, 8198, 8200, 8202, 8287, 8287, 12288, 12288];
++const SPACES = [9, 13, 32, 32, 8232, 8233, ...WIDE_BLANKS];
+ const code1 = [48, 57];
+-const code2 = [
+-	9,
+-	10,
+-	12,
+-	13,
+-	32,
+-	32
+-];
+-const code3 = [
+-	48,
+-	57,
+-	65,
+-	90,
+-	95,
+-	95,
+-	97,
+-	122
+-];
+ const PERL_GROUPS = /* @__PURE__ */ new Map([
+ 	["\\d", new CharGroup(1, code1)],
+ 	["\\D", new CharGroup(-1, code1)],
+-	["\\s", new CharGroup(1, code2)],
+-	["\\S", new CharGroup(-1, code2)],
+-	["\\w", new CharGroup(1, code3)],
+-	["\\W", new CharGroup(-1, code3)]
++	["\\s", new UnicodeGroup(1, SPACES, [])],
++	["\\S", new UnicodeGroup(-1, SPACES, [])],
++	["\\w", new UnicodeGroup(1, [95, 95], ["Alphabetic", "Nd"])],
++	["\\W", new UnicodeGroup(-1, [95, 95], ["Alphabetic", "Nd"])]
+ ]);
+ const code4 = [
+ 	48,
+@@ -4304,12 +4311,6 @@ const code13 = [
+ 	123,
+ 	126
+ ];
+-const code14 = [
+-	9,
+-	13,
+-	32,
+-	32
+-];
+ const code15 = [65, 90];
+ const code16 = [
+ 	48,
+@@ -4330,32 +4331,32 @@ const code17 = [
+ 	102
+ ];
+ const POSIX_GROUPS = /* @__PURE__ */ new Map([
+-	["[:alnum:]", new CharGroup(1, code4)],
+-	["[:^alnum:]", new CharGroup(-1, code4)],
+-	["[:alpha:]", new CharGroup(1, code5)],
+-	["[:^alpha:]", new CharGroup(-1, code5)],
++	["[:alnum:]", new UnicodeGroup(1, code4, ["Alphabetic", "Nd"])],
++	["[:^alnum:]", new UnicodeGroup(-1, code4, ["Alphabetic", "Nd"])],
++	["[:alpha:]", new UnicodeGroup(1, code5, ["Alphabetic"])],
++	["[:^alpha:]", new UnicodeGroup(-1, code5, ["Alphabetic"])],
+ 	["[:ascii:]", new CharGroup(1, code6)],
+ 	["[:^ascii:]", new CharGroup(-1, code6)],
+-	["[:blank:]", new CharGroup(1, code7)],
+-	["[:^blank:]", new CharGroup(-1, code7)],
++	["[:blank:]", new UnicodeGroup(1, [...code7, ...WIDE_BLANKS], [])],
++	["[:^blank:]", new UnicodeGroup(-1, [...code7, ...WIDE_BLANKS], [])],
+ 	["[:cntrl:]", new CharGroup(1, code8)],
+ 	["[:^cntrl:]", new CharGroup(-1, code8)],
+ 	["[:digit:]", new CharGroup(1, code9)],
+ 	["[:^digit:]", new CharGroup(-1, code9)],
+-	["[:graph:]", new CharGroup(1, code10)],
+-	["[:^graph:]", new CharGroup(-1, code10)],
+-	["[:lower:]", new CharGroup(1, code11)],
+-	["[:^lower:]", new CharGroup(-1, code11)],
+-	["[:print:]", new CharGroup(1, code12)],
+-	["[:^print:]", new CharGroup(-1, code12)],
+-	["[:punct:]", new CharGroup(1, code13)],
+-	["[:^punct:]", new CharGroup(-1, code13)],
+-	["[:space:]", new CharGroup(1, code14)],
+-	["[:^space:]", new CharGroup(-1, code14)],
+-	["[:upper:]", new CharGroup(1, code15)],
+-	["[:^upper:]", new CharGroup(-1, code15)],
+-	["[:word:]", new CharGroup(1, code16)],
+-	["[:^word:]", new CharGroup(-1, code16)],
++	["[:graph:]", new UnicodeGroup(1, code10, ["L", "M", "N", "P", "S"])],
++	["[:^graph:]", new UnicodeGroup(-1, code10, ["L", "M", "N", "P", "S"])],
++	["[:lower:]", new UnicodeGroup(1, code11, ["Lowercase"])],
++	["[:^lower:]", new UnicodeGroup(-1, code11, ["Lowercase"])],
++	["[:print:]", new UnicodeGroup(1, [...code12, ...WIDE_BLANKS], ["L", "M", "N", "P", "S"])],
++	["[:^print:]", new UnicodeGroup(-1, [...code12, ...WIDE_BLANKS], ["L", "M", "N", "P", "S"])],
++	["[:punct:]", new UnicodeGroup(1, code13, ["P", "S"])],
++	["[:^punct:]", new UnicodeGroup(-1, code13, ["P", "S"])],
++	["[:space:]", new UnicodeGroup(1, SPACES, [])],
++	["[:^space:]", new UnicodeGroup(-1, SPACES, [])],
++	["[:upper:]", new UnicodeGroup(1, code15, ["Uppercase"])],
++	["[:^upper:]", new UnicodeGroup(-1, code15, ["Uppercase"])],
++	["[:word:]", new UnicodeGroup(1, code16, ["Alphabetic", "Nd"])],
++	["[:^word:]", new UnicodeGroup(-1, code16, ["Alphabetic", "Nd"])],
+ 	["[:xdigit:]", new CharGroup(1, code17)],
+ 	["[:^xdigit:]", new CharGroup(-1, code17)]
+ ]);
+@@ -4542,7 +4543,7 @@ var CharClass = class CharClass {
+ 	}
+ 	appendGroup(g, foldCase) {
+ 		let cls = g.cls;
+-		if (foldCase) cls = new CharClass().appendFoldedClass(cls).cleanClass().toArray();
++		if (foldCase && !g.folded) cls = new CharClass().appendFoldedClass(cls).cleanClass().toArray();
+ 		return this.appendClassWithSign(cls, g.sign);
+ 	}
+ 	toString() {

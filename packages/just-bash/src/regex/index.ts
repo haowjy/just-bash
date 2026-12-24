@@ -15,6 +15,7 @@
  *   const internalRegex = /^[a-z]+$/;
  */
 
+export { POSIX_CLASSES } from "./posix-classes.js";
 export { translatePosixRegex } from "./posix-syntax.js";
 export {
   createUserRegex,

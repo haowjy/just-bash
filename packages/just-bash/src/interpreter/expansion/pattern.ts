@@ -15,7 +15,10 @@
  * Callers should wrap regex compilation in try/catch to handle invalid patterns.
  */
 
-import { DEFAULT_MAX_REGEX_PATTERN_LENGTH } from "../../regex/index.js";
+import {
+  DEFAULT_MAX_REGEX_PATTERN_LENGTH,
+  POSIX_CLASSES,
+} from "../../regex/index.js";
 import { ExecutionLimitError } from "../errors.js";
 
 const MAX_EXTGLOB_DEPTH = 256;
@@ -456,24 +459,6 @@ function convertCharClass(content: string): string {
   result += "]";
   return result;
 }
-
-/** Valid POSIX character class names (Map prevents prototype pollution) */
-const POSIX_CLASSES = new Map<string, string>([
-  ["alnum", "a-zA-Z0-9"],
-  ["alpha", "a-zA-Z"],
-  ["ascii", "\\x00-\\x7F"],
-  ["blank", " \\t"],
-  ["cntrl", "\\x00-\\x1F\\x7F"],
-  ["digit", "0-9"],
-  ["graph", "!-~"],
-  ["lower", "a-z"],
-  ["print", " -~"],
-  ["punct", "!-/:-@\\[-`{-~"],
-  ["space", " \\t\\n\\r\\f\\v"],
-  ["upper", "A-Z"],
-  ["word", "a-zA-Z0-9_"],
-  ["xdigit", "0-9A-Fa-f"],
-]);
 
 /**
  * Convert POSIX character class name to regex equivalent.

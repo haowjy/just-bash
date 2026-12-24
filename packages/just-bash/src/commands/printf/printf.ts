@@ -117,7 +117,14 @@ export const printfCommand: RuntimeCommand = {
       );
 
       // First, process escape sequences in the format string.
-      const processedFormat = processEscapes(format, maxOutputBytes);
+      // Only the format has these three; find -printf and %b do not.
+      const processedFormat = processEscapes(
+        format.replace(
+          /\\(?:(["'?])|[\s\S])/g,
+          (token, plain: string | undefined) => plain ?? token,
+        ),
+        maxOutputBytes,
+      );
 
       // Format and handle argument reuse (bash loops through format until all args consumed)
       let output = "";

@@ -52,6 +52,16 @@ describe("sed files", () => {
       "one\nthree\nfour\n",
     ],
     [
+      "goes on to the next file when N finds no next line with -i",
+      "sed -i 'N;s/\\n/ /' nums.txt a.txt; cat nums.txt a.txt",
+      "1 2\n3\none two\n",
+    ],
+    [
+      "goes on to the next file when n finds no next line with -s",
+      "sed -s 'n;d' nums.txt a.txt",
+      "1\n3\none\n",
+    ],
+    [
       "prints the name of each input file with F",
       "echo x | sed -n 'F;$=' a.txt - b.txt",
       "a.txt\na.txt\n-\nb.txt\nb.txt\n5\n",

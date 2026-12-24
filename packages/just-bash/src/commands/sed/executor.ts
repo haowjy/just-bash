@@ -902,8 +902,8 @@ export function executeCommands(
       ) {
         state.coverage?.hit("sed:cmd:next");
         if (state.lineNumber >= state.totalLines) {
-          // No next line: end here, and the end of the cycle prints
-          state.quit = true;
+          // No next line: go to the end of the script, which prints
+          state.branchRequest = "";
           break;
         }
         if (!state.silent) printPatternSpace(state, limits);
@@ -928,8 +928,8 @@ export function executeCommands(
         state.coverage?.hit("sed:cmd:nextAppend");
         const previous = state.patternSpace;
         if (!readNextLine(state)) {
-          // No next line: end here, and the end of the cycle prints (GNU)
-          state.quit = true;
+          // No next line: go to the end of the script, which prints (GNU)
+          state.branchRequest = "";
           break;
         }
         state.patternSpace = `${previous}\n${state.patternSpace}`;

@@ -406,7 +406,10 @@ describe("grep advanced", () => {
       });
       const result = await env.exec("grep test /dir/*.ts");
       expect(result.stdout).toBe("");
-      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toBe(
+        "grep: /dir/*.ts: No such file or directory\n",
+      );
+      expect(result.exitCode).toBe(2);
     });
   });
 

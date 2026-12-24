@@ -97,8 +97,8 @@ export interface SearchOptions {
   filename?: string;
   /** Show only the matching parts of lines */
   onlyMatching?: boolean;
-  /** Skip printing zero-length full matches in -o mode (GNU/BusyBox grep behavior) */
-  skipEmptyOnlyMatching?: boolean;
+  /** With -o, print neither zero-length matches nor context lines, as GNU grep */
+  gnuOnlyMatching?: boolean;
   /** Print NUM lines of leading context */
   beforeContext?: number;
   /** Print NUM lines of trailing context */
@@ -107,8 +107,8 @@ export interface SearchOptions {
   maxCount?: number;
   /** rg classifies matches in trailing context; grep treats them as context after its limit. */
   matchBeyondMaxCount?: boolean;
-  /** Separator between context groups (default: --) */
-  contextSeparator?: string;
+  /** Separator between context groups (default: --), or null for none */
+  contextSeparator?: string | null;
   /** Show column number of first match */
   showColumn?: boolean;
   /** Output each match separately (vimgrep format) */
@@ -170,7 +170,7 @@ export function searchContent(
     countMatches = false,
     filename = "",
     onlyMatching = false,
-    skipEmptyOnlyMatching = false,
+    gnuOnlyMatching = false,
     beforeContext = 0,
     afterContext = 0,
     maxCount = 0,
@@ -362,11 +362,7 @@ export function searchContent(
                 ? applyReplacement(replace, match, remainingBytes)
                 : rawMatch;
             if (
-              !(
-                skipEmptyOnlyMatching &&
-                match[0].length === 0 &&
-                replace === null
-              )
+              !(gnuOnlyMatching && match[0].length === 0 && replace === null)
             ) {
               let prefix = filename ? `${filename}:` : "";
               if (showByteOffset) prefix += `${byteOffset + match.index}:`;
@@ -538,7 +534,11 @@ export function searchContent(
     const contextStart = Math.max(0, lineNum - beforeContext);
 
     // Add separator if there's a gap between this group and the last printed line
-    if (lastPrintedLine >= 0 && contextStart > lastPrintedLine + 1) {
+    if (
+      contextSeparator !== null &&
+      lastPrintedLine >= 0 &&
+      contextStart > lastPrintedLine + 1
+    ) {
       pushOutput(outputLines, contextSeparator);
     }
 
@@ -577,10 +577,12 @@ export function searchContent(
           let prefix = filename ? `${filename}:` : "";
           if (showLineNumbers) prefix += `${i + 1}:`;
           if (showColumn) prefix += `${match.index + 1}:`;
-          pushOutput(outputLines, prefix + matchText);
+          if (match[0].length > 0 || !gnuOnlyMatching) {
+            pushOutput(outputLines, prefix + matchText);
+          }
           if (match[0].length === 0) regex.lastIndex++;
         }
-      } else {
+      } else if (!onlyMatching || !gnuOnlyMatching) {
         let outputLine = line;
         const separator = isMatch ? ":" : "-";
         if (showLineNumbers) outputLine = `${i + 1}${separator}${outputLine}`;
@@ -614,7 +616,7 @@ function searchContentMultiline(
     beforeContext: number;
     afterContext: number;
     maxCount: number;
-    contextSeparator: string;
+    contextSeparator: string | null;
     showColumn: boolean;
     showByteOffset: boolean;
     replace: string | null;
@@ -858,7 +860,11 @@ function searchContentMultiline(
     const contextEnd = Math.min(lastIdx - 1, span.endLine + afterContext);
 
     // Add separator if there's a gap
-    if (lastPrintedLine >= 0 && contextStart > lastPrintedLine + 1) {
+    if (
+      contextSeparator !== null &&
+      lastPrintedLine >= 0 &&
+      contextStart > lastPrintedLine + 1
+    ) {
       outputLines.push(contextSeparator);
     }
 
